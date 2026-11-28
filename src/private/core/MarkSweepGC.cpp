@@ -14,6 +14,7 @@
 
 #include "core/MarkSweepGC.h"
 
+#include "core/FatalExit.h"
 #include "core/Scope.h"
 #include "core/Value.h"
 
@@ -115,15 +116,15 @@ MarkSweepGC::~MarkSweepGC() {
         std::fprintf(stderr,
                      "MarkSweepGC leak: %zu C++-owned value(s) not adopted/freed\n",
                      cppOwnedCount_);
-        std::abort();
+        fatalExit();
     }
     // 收敛后仍有 Value 存活 = 内存泄漏（scope 未销毁，或 GC 标记/回收逻辑错误）。
     if (!values_.empty()) {
-        // 不直接 abort()，先 fprintf 让错误信息可见，再 abort。
+        // 先 fprintf 让错误信息可见，再退出（Windows 下不弹框）。
         std::fprintf(stderr,
                      "MarkSweepGC leak: %zu value(s) still alive after final collect\n",
                      values_.size());
-        std::abort();
+        fatalExit();
     }
     // 2. 归还复用的 Value 槽内存（此时不再有 Value 存活）。
     for (Value* v : freeValues_) alloc_->free(v);

@@ -13,6 +13,7 @@
 // 关联 ADR: 010（接口-实现-工厂）、011（Context 门面）、012（Scope 树）、030 阶段 4
 
 #include "core/Context.h"
+#include "core/FatalExit.h"
 #include "core/ArrayBuiltins.h"
 #include "core/JSONBuiltins.h"
 #include "core/AsyncGeneratorBuiltins.h"
@@ -111,6 +112,9 @@ Context::Context(infra::IAllocator* alloc, infra::Console* console,
                     intl->struct_size >= sizeof(NJS_IntlBackend))
                        ? intl
                        : minimalIntlBackend()) {
+    // 关闭 Windows CRT/WER 的 abort 弹框：致命错误走 fatalExit() 直接退出，
+    // 避免测试/CI/探针进程卡在对话框上。
+    disableAbortDialog();
     // 1. 创建 global scope（根，parent=nullptr）。
     //    所有权移交 GC（ADR-044）：GC 从它出发标记可达性，并在自身析构时销毁整棵树。
     //    GlobalScope 同时是全局环境记录的对象记录门面（§9.1.1.4）：查找链末端
@@ -121,18 +125,18 @@ Context::Context(infra::IAllocator* alloc, infra::Console* console,
     // 2. current 暂时指向 global：global object 及其属性值需登记进根作用域。
     current_ = global_;
     // 3. 预分配 OOM 哨兵（ADR-031）：最早分配，挂 global 使其存活于 Context 生命周期。
-    //    连哨兵都分配不出说明系统不可用，直接 abort。
+    //    连哨兵都分配不出说明系统不可用，直接退出。
     auto* oomData = gc_->allocData<FatalData>("out of memory");
     oomValue_ =
         oomData != nullptr ? createValueRaw(getFatalType(), oomData) : nullptr;
     if (oomValue_ == nullptr) {
-        std::abort();
+        fatalExit();
     }
     global_->add(oomValue_);
     global_->bind("__oom__", oomValue_);
     // 4. 创建唯一的 global object（普通对象；原型在 Object.prototype 就绪后回填）。
     globalObject_ = createObject();
-    if (globalObject_ == oomValue_) std::abort();
+    if (globalObject_ == oomValue_) fatalExit();
     static_cast<GlobalScope*>(global_)->setGlobalObject(globalObject_);
     // 5. 脚本顶层直接使用 GlobalScope：它同时是对象记录（global object 属性）
     //    与全局声明记录（顶层 let/const/class）。不再保留独立 scriptRoot_ 层。
@@ -145,17 +149,17 @@ Context::Context(infra::IAllocator* alloc, infra::Console* console,
     // 8. 全局 this = global object（§9.1.1.4 [[GlobalThisValue]]）。
     global_->setThis(globalObject_);
     // 9. 全局对象的标准属性（§19.1）：globalThis 可写/可配置，其余只读/不可配置。
-    if (!defineGlobal("globalThis", globalObject_, true, false, true)) std::abort();
+    if (!defineGlobal("globalThis", globalObject_, true, false, true)) fatalExit();
     if (!defineGlobal("undefined", createUndefined(), false, false, false)) {
-        std::abort();
+        fatalExit();
     }
     if (!defineGlobal("NaN", createNumber(std::numeric_limits<double>::quiet_NaN()),
                       false, false, false)) {
-        std::abort();
+        fatalExit();
     }
     if (!defineGlobal("Infinity", createNumber(std::numeric_limits<double>::infinity()),
                       false, false, false)) {
-        std::abort();
+        fatalExit();
     }
 
     // 10. 预生成全部 well-known symbols（ES2024 §6.1.5.1），挂 global 使其存活于
@@ -168,7 +172,7 @@ Context::Context(infra::IAllocator* alloc, infra::Console* console,
         Value* v =
             data != nullptr ? createValueRaw(getSymbolType(), data) : nullptr;
         if (v == nullptr) {
-            std::abort();
+            fatalExit();
         }
         global_->add(v);
         wellKnownSymbols_[i] = v;
@@ -177,18 +181,18 @@ Context::Context(infra::IAllocator* alloc, infra::Console* console,
     // 7. 建立内建原型链并注册 Object / Function 构造函数（ADR-035）。
     //    必须最先注册：其它内建创建的对象/函数据此自动挂链。
     if (!registerObjectFunctionBuiltins(this)) {
-        std::abort();
+        fatalExit();
     }
 
     // 8. 注册 Symbol 包装类（构造函数 + prototype.toString + well-known 属性）。
     //    依赖 Object.prototype / Function.prototype 已就绪。
     if (!registerSymbolBuiltins(this)) {
-        std::abort();
+        fatalExit();
     }
 
     // 8a. 注册 WeakRef（依赖 Object.prototype / Function.prototype）。
     if (!registerWeakRefBuiltins(this)) {
-        std::abort();
+        fatalExit();
     }
     // global object 在 Object.prototype 就绪前创建（原型为 null），此处回填。
     static_cast<ObjectData*>(globalObject_->data())->prototype = objectPrototype_;
@@ -196,146 +200,159 @@ Context::Context(infra::IAllocator* alloc, infra::Console* console,
     // 8b. 注册 Proxy 构造函数与 Proxy.revocable（ES2024 §28.2）。
     //     依赖 Object.prototype / Function.prototype 已就绪。
     if (!registerProxyBuiltins(this)) {
-        std::abort();
+        fatalExit();
     }
 
     // 8c. 注册 Reflect 命名空间（ES2024 §28.1）。
     //     依赖 Object.prototype 与对象内部方法层已就绪。
     if (!registerReflectBuiltins(this)) {
-        std::abort();
+        fatalExit();
     }
 
     // 9. 注册 Array 构造函数与 Array.prototype（ADR-018 §6）。
     //    依赖 Object.prototype / Function.prototype 已就绪。
     if (!registerArrayBuiltins(this)) {
-        std::abort();
+        fatalExit();
     }
 
     // 9b. 注册 JSON 命名空间（ES2024 §25.5）。
     //     依赖 Object.prototype / Array.prototype 已就绪。
     if (!registerJSONBuiltins(this)) {
-        std::abort();
+        fatalExit();
     }
 
     // 9c. 注册 Math 命名空间与全局函数（ES2024 §19.2 / §21.3）。
     //     依赖 Object.prototype / Function.prototype 已就绪。
     if (!registerMathBuiltins(this)) {
-        std::abort();
+        fatalExit();
     }
     if (!registerGlobalFunctionBuiltins(this)) {
-        std::abort();
+        fatalExit();
     }
 
     // 10. 注册 Boolean/Number/String 包装类与四个包装原型（ES2024 §10.4）。
     //     依赖 Object.prototype / Function.prototype / Symbol.prototype 已就绪。
     if (!registerPrimitiveWrapperBuiltins(this)) {
-        std::abort();
+        fatalExit();
     }
 
     // 10a. 注册 RegExp 构造函数/prototype 与 String 六个正则方法（ADR-062 R4）。
     //      依赖 Object/Function/String.prototype 已就绪。
     if (!registerRegExpBuiltins(this)) {
-        std::abort();
+        fatalExit();
     }
 
     // 10b. 注册 BigInt 构造函数/原型（ES2024 §21.2）。
     //      依赖 Object.prototype / Function.prototype 已就绪。
     if (!registerBigIntBuiltins(this)) {
-        std::abort();
+        fatalExit();
     }
 
     // 11. 注册 Iterator 抽象类与数组迭代器内建（ES2024 §23.1.5 / ES2025 §27.1）。
     //     依赖 Object.prototype / Function.prototype / Array.prototype 已就绪。
     if (!registerIteratorBuiltins(this)) {
-        std::abort();
+        fatalExit();
     }
 
     // 11a. 注册 ArrayBuffer/SharedArrayBuffer/DataView（ES2024 §25）。
     // 依赖 Object.prototype。
     if (!registerArrayBufferBuiltins(this)) {
-        std::abort();
+        fatalExit();
     }
 
     // 11a. 注册 TypedArray（ES2024 §25.2）。依赖 Object.prototype 与
     //      %Iterator.prototype%（迭代器复用 createArrayIterator）。
     if (!registerTypedArrayBuiltins(this)) {
-        std::abort();
+        fatalExit();
     }
 
     // 11a. 注册 Atomics（ES2024 §25.4）。依赖 SharedArrayBuffer/TypedArray。
     if (!registerAtomicsBuiltins(this)) {
-        std::abort();
+        fatalExit();
     }
 
     // 11a. 注册 Intl（ECMA-402）。依赖 Object.prototype / Array.prototype；
     //      locale 数据来自宿主注入的 NJS_IntlBackend（缺省为内置最小后端）。
     if (!registerIntlBuiltins(this)) {
-        std::abort();
+        fatalExit();
     }
 
     // 11a. 注册 Date（ES2024 §21.4）。依赖 Object.prototype 已就绪。
     if (!registerDateBuiltins(this)) {
-        std::abort();
+        fatalExit();
     }
 
     // 11a0. 注册宿主侧 console 与 queueMicrotask。
     if (!registerConsoleBuiltins(this)) {
-        std::abort();
+        fatalExit();
     }
 
     // 11a. 注册 Map/Set/WeakMap/WeakSet（ES2024 §24）。
     //      依赖 Object.prototype 与 %Iterator.prototype% 已就绪。
     if (!registerCollectionBuiltins(this)) {
-        std::abort();
+        fatalExit();
     }
 
     // 11b. 注册 %GeneratorPrototype%（ADR-045 §8）。
     //      依赖 %Iterator.prototype% 已就绪。
     if (!registerGeneratorBuiltins(this)) {
-        std::abort();
+        fatalExit();
     }
 
     // 12. 注册全局 eval（直接 eval 判定依赖 %eval% 函数对象）。
     if (!registerEvalBuiltin(this)) {
-        std::abort();
+        fatalExit();
     }
 
     // 12b. 注册定时器（setTimeout/setInterval/clear*），事件循环的宿主侧入口。
     //      依赖 global scope 与事件循环（本类成员）已就绪。
     if (!registerTimerBuiltins(this)) {
-        std::abort();
+        fatalExit();
     }
 
     // 12c. 注册 Worker（独立线程 + 消息传递）。
     if (!registerWorkerBuiltins(this)) {
-        std::abort();
+        fatalExit();
     }
 
     // 12d. 注册 MessagePort / MessageChannel（跨线程端口通道）。
     if (!registerMessagePortBuiltins(this)) {
-        std::abort();
+        fatalExit();
     }
 
     // 13. 注册 Error 基类（%Error.prototype% + 构造函数）。
     //     依赖 Object.prototype / Function.prototype 已就绪；stack 渲染依赖调用栈。
     if (!registerErrorBuiltins(this)) {
-        std::abort();
+        fatalExit();
     }
 
     // 14. 注册 Promise（%Promise.prototype% + 构造函数，ADR-043）。
     //     依赖 Object.prototype / Function.prototype 与事件循环（微任务队列）已就绪。
     if (!registerPromiseBuiltins(this)) {
-        std::abort();
+        fatalExit();
     }
 
     // 15. 注册异步生成器协议（%AsyncIteratorPrototype% / %AsyncGeneratorPrototype%）。
     //     依赖 Promise 内建（capability）与 Iterator 内建已就绪。
     if (!registerAsyncGeneratorBuiltins(this)) {
-        std::abort();
+        fatalExit();
     }
 
     // bootstrap 结束：Context 直接持有的内建原型/构造器成为显式 GC 根。
     pinBootstrapMembers();
+#ifndef NDEBUG
+    // GC 压力测试：bootstrap 之后频繁触发 collect，暴露 native 侧跨分配
+    // 窗口未 pin 的值（bootstrap 期不启用，否则会回收尚未登记的内建）。
+    {
+        char* stress = nullptr;
+        size_t stressLen = 0;
+        if (_dupenv_s(&stress, &stressLen, "NEO_GC_STRESS") == 0 &&
+            stress != nullptr) {
+            gc_->setCountThreshold(256);
+        }
+        std::free(stress);
+    }
+#endif
 }
 
 void Context::pinMemberRoot(Value*& slot, Value* value) {

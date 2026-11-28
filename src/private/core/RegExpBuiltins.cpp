@@ -219,12 +219,15 @@ Value* makeGroups(IContext* ctx, const RegExpData& data,
                   const regex::MatchResult& result) {
     Value* groups = ctx->createObject();
     if (groups == ctx->oomValue()) return groups;
+    // groups 匿名：循环内 captureValue/defineProperty 都会分配。
+    PinGuard pinGroups(groups);
     for (const auto& entry : data.program->namedGroups) {
         const std::size_t index = entry.second;
         Value* value = index < result.captures.size()
                            ? captureValue(ctx, subject, result.captures[index])
                            : undefinedOf(ctx);
         if (isError(value)) return value;
+        PinGuard pinValue(value);
         Value* r = ctx->defineProperty(groups, entry.first, value, true, true,
                                        true);
         if (isError(r)) return r;
@@ -236,11 +239,14 @@ Value* makeIndices(IContext* ctx, const RegExpData& data,
                    const regex::MatchResult& result) {
     Value* indices = ctx->createArray();
     if (indices == ctx->oomValue()) return indices;
+    // indices/pair 匿名：arrayAppend 内部 getProperty 会分配。
+    PinGuard pinIndices(indices);
     for (const regex::Capture& capture : result.captures) {
         Value* pair = nullptr;
         if (capture.matched) {
             pair = ctx->createArray();
             if (pair == ctx->oomValue()) return pair;
+            PinGuard pinPair(pair);
             if (isError(ctx->arrayAppend(
                     pair, ctx->createNumber(static_cast<double>(capture.start)))))
                 return ctx->oomValue();
@@ -256,6 +262,7 @@ Value* makeIndices(IContext* ctx, const RegExpData& data,
     if (!data.program->namedGroups.empty()) {
         Value* groups = ctx->createObject();
         if (groups == ctx->oomValue()) return groups;
+        PinGuard pinGroups(groups);
         for (const auto& entry : data.program->namedGroups) {
             const std::size_t index = entry.second;
             Value* value = undefinedOf(ctx);
@@ -289,10 +296,13 @@ Value* makeResultArray(IContext* ctx, const RegExpData& data,
                        const regex::MatchResult& result, Value* input) {
     Value* array = ctx->createArray();
     if (array == ctx->oomValue()) return array;
+    // array/value 匿名：arrayAppend/defineProperty 内部都会分配。
+    PinGuard pinArray(array);
 
     for (const regex::Capture& capture : result.captures) {
         Value* value = captureValue(ctx, subject, capture);
         if (isError(value)) return value;
+        PinGuard pinValue(value);
         Value* r = ctx->arrayAppend(array, value);
         if (isError(r)) return r;
     }
@@ -308,6 +318,7 @@ Value* makeResultArray(IContext* ctx, const RegExpData& data,
     if (!data.program->namedGroups.empty()) {
         Value* groups = makeGroups(ctx, data, subject, result);
         if (isError(groups)) return groups;
+        PinGuard pinGroups(groups);
         if (isError(ctx->defineProperty(array, "groups", groups, true, true,
                                         true)))
             return ctx->oomValue();
@@ -316,6 +327,7 @@ Value* makeResultArray(IContext* ctx, const RegExpData& data,
     if (data.hasIndices) {
         Value* indices = makeIndices(ctx, data, result);
         if (isError(indices)) return indices;
+        PinGuard pinIndices(indices);
         if (isError(ctx->defineProperty(array, "indices", indices, true, true,
                                         true)))
             return ctx->oomValue();
@@ -591,12 +603,17 @@ Value* regexpToString(IContext* ctx, Value* self, size_t, Value*[]) {
     // §22.2.6.15：source 与 flags 均经属性读取（flags 为规范顺序且可被覆盖）。
     Value* sourceValue = ctx->getProperty(self, "source");
     if (isError(sourceValue)) return sourceValue;
+    PinGuard pinSourceValue(sourceValue);
     Value* sourceText = toStringArg(ctx, sourceValue);
     if (isError(sourceText)) return sourceText;
+    // sourceText 匿名：读取 flags 会分配，之后才拼接。
+    PinGuard pinSourceText(sourceText);
     Value* flagsValue = ctx->getProperty(self, "flags");
     if (isError(flagsValue)) return flagsValue;
+    PinGuard pinFlagsValue(flagsValue);
     Value* flagsText = toStringArg(ctx, flagsValue);
     if (isError(flagsText)) return flagsText;
+    PinGuard pinFlagsText(flagsText);
     std::string text = "/";
     text += *stringData(sourceText);
     text += "/";
@@ -756,6 +773,7 @@ Value* expandReplacementValue(IContext* ctx, const std::string& replacement,
                               const std::u16string& subject, Value* match) {
     Value* matchedValue = matchText(ctx, match, 0);
     if (isError(matchedValue)) return matchedValue;
+    PinGuard pinMatched(matchedValue);
     const std::string matched = *stringData(matchedValue);
     const std::size_t matchedLength = toUtf16(matched).size();
 
@@ -809,6 +827,7 @@ Value* expandReplacementValue(IContext* ctx, const std::string& replacement,
             } else {
                 Value* capture = matchElement(ctx, match, captureIndex);
                 if (isError(capture)) return capture;
+                PinGuard pinCapture(capture);
                 if (capture->type()->kind() != TypeKind::Undefined) {
                     Value* text = toStringArg(ctx, capture);
                     if (isError(text)) return text;
@@ -819,6 +838,7 @@ Value* expandReplacementValue(IContext* ctx, const std::string& replacement,
         } else if (next == '<') {
             Value* groups = ctx->getProperty(match, "groups");
             if (isError(groups)) return groups;
+            PinGuard pinGroups(groups);
             // namedCaptures 为 undefined 时替换文本就是字面量 "$<"。
             if (groups->type()->kind() == TypeKind::Undefined) {
                 out += "$<";
@@ -833,6 +853,7 @@ Value* expandReplacementValue(IContext* ctx, const std::string& replacement,
             const std::string name = replacement.substr(i + 2, close - i - 2);
             Value* capture = ctx->getProperty(groups, name);
             if (isError(capture)) return capture;
+            PinGuard pinCapture(capture);
             if (capture->type()->kind() != TypeKind::Undefined) {
                 Value* text = toStringArg(ctx, capture);
                 if (isError(text)) return text;
@@ -853,18 +874,26 @@ Value* callReplacementValue(IContext* ctx, Value* replaceValue,
 
     std::vector<Value*> args;
     args.reserve(static_cast<std::size_t>(length) + 3);
+    // 参数逐个来自匿名 getProperty 结果，后续 getProperty 可能触发 GC，
+    // 故收集期间必须钉住，直到 ctx->call 建立栈帧引用。
+    std::vector<PinGuard> pins(static_cast<std::size_t>(length) + 3);
     for (uint32_t i = 0; i < length; ++i) {
         Value* value = matchElement(ctx, match, i);
         if (isError(value)) return value;
+        pins[args.size()].reset(value);
         args.push_back(value);
     }
     Value* index = ctx->getProperty(match, "index");
     if (isError(index)) return index;
+    pins[args.size()].reset(index);
     args.push_back(index);
     args.push_back(input);
     Value* groups = ctx->getProperty(match, "groups");
     if (isError(groups)) return groups;
-    if (groups->type()->kind() != TypeKind::Undefined) args.push_back(groups);
+    if (groups->type()->kind() != TypeKind::Undefined) {
+        pins[args.size()].reset(groups);
+        args.push_back(groups);
+    }
 
     Value* result = ctx->call(replaceValue, undefinedOf(ctx), args.size(),
                               args.data());
@@ -882,6 +911,8 @@ Value* regexpSymbolReplace(IContext* ctx, Value* self, size_t argc,
     }
     Value* input = argc > 0 ? toStringArg(ctx, argv[0]) : undefinedOf(ctx);
     if (isError(input)) return input;
+    // input 匿名：后续 ToString(replaceValue)、RegExpExec、替换展开都会分配。
+    PinGuard pinInput(input);
     Value* replaceValue = argc > 1 ? argv[1] : undefinedOf(ctx);
     const bool functional = detail::isCallable(replaceValue);
     const std::u16string subject = toUtf16(*stringData(input));
@@ -906,11 +937,14 @@ Value* regexpSymbolReplace(IContext* ctx, Value* self, size_t argc,
         if (isError(match)) return match;
         if (match->type()->kind() == TypeKind::Null) break;
         any = true;
+        // match 匿名：读取 index/元素/展开替换期间都会分配。
+        PinGuard pinMatch(match);
 
         std::size_t index = 0;
         if (Value* error = matchIndexValue(ctx, match, index)) return error;
         Value* matchedValue = matchText(ctx, match, 0);
         if (isError(matchedValue)) return matchedValue;
+        PinGuard pinMatched(matchedValue);
         const std::size_t matchedLength =
             toUtf16(*stringData(matchedValue)).size();
 
@@ -1358,8 +1392,10 @@ Value* stringMatch(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
     }
     Value* text = toStringArg(ctx, self);
     if (isError(text)) return text;
+    PinGuard pinText(text);
     Value* regexp = toRegExp(ctx, pattern);
     if (isError(regexp)) return regexp;
+    PinGuard pinRegexp(regexp);
     Value* args[1] = {text};
     return callSymbolMethod(ctx, regexp, WellKnownSymbol::Match, regexp, 1,
                             args);
@@ -1380,6 +1416,7 @@ Value* stringMatchAll(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
     }
     Value* text = toStringArg(ctx, self);
     if (isError(text)) return text;
+    PinGuard pinText(text);
     // RegExpCreate(regexp, "g")：RegExp 对象按 source 重建并强制 g 标志。
     Value* regexp = nullptr;
     if (pattern->type()->kind() == TypeKind::RegExp) {
@@ -1389,6 +1426,7 @@ Value* stringMatchAll(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
         regexp = toRegExp(ctx, pattern, "g");
     }
     if (isError(regexp)) return regexp;
+    PinGuard pinRegexp(regexp);
     Value* args[1] = {text};
     return callSymbolMethod(ctx, regexp, WellKnownSymbol::MatchAll, regexp, 1,
                             args);
@@ -1409,8 +1447,10 @@ Value* stringSearch(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
     }
     Value* text = toStringArg(ctx, self);
     if (isError(text)) return text;
+    PinGuard pinText(text);
     Value* regexp = toRegExp(ctx, pattern);
     if (isError(regexp)) return regexp;
+    PinGuard pinRegexp(regexp);
     Value* args[1] = {text};
     return callSymbolMethod(ctx, regexp, WellKnownSymbol::Search, regexp, 1,
                             args);
@@ -1432,9 +1472,11 @@ Value* stringReplace(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
     }
     Value* text = toStringArg(ctx, self);
     if (isError(text)) return text;
+    PinGuard pinText(text);
     Value* args[2] = {text, replaceValue};
     Value* regexp = toLiteralRegExp(ctx, pattern);
     if (isError(regexp)) return regexp;
+    PinGuard pinRegexp(regexp);
     return callSymbolMethod(ctx, regexp, WellKnownSymbol::Replace, regexp, 2,
                             args);
 }
@@ -1480,9 +1522,12 @@ Value* stringReplaceAll(IContext* ctx, Value* self, size_t argc,
     // 步骤 3：S = ToString(O)。
     Value* text = toStringArg(ctx, self);
     if (isError(text)) return text;
+    // text/regexp 是匿名值：后续创建 regexp、读取 @@replace 都可能触发 GC。
+    PinGuard pinText(text);
     Value* args[2] = {text, replaceValue};
     Value* regexp = toLiteralRegExp(ctx, pattern, "g");
     if (isError(regexp)) return regexp;
+    PinGuard pinRegexp(regexp);
     return callSymbolMethod(ctx, regexp, WellKnownSymbol::Replace, regexp, 2,
                             args);
 }
@@ -1502,6 +1547,8 @@ Value* stringSplit(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
     // 步骤 3：S = ToString(O)，先于 limit 与 separator 的强制转换。
     Value* text = toStringArg(ctx, self);
     if (isError(text)) return text;
+    // text 匿名：后续 ToNumber(limit)/ToString(separator) 可能触发 GC。
+    PinGuard pinText(text);
     // 步骤 4-6：ToUint32(limit) 先于 ToString(separator)，lim=0 返回空数组。
     std::uint32_t limit = 0xFFFFFFFFu;
     if (limitArg->type()->kind() != TypeKind::Undefined) {

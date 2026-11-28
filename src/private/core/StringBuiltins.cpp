@@ -545,8 +545,13 @@ Value* stringLocaleCompare(IContext* ctx, Value* self, size_t argc, Value* argv[
     // 规范要求规范等价（NFC）的字符串比较结果为 0，先归一化再比较。
     Value* left = ctx->createString(unicode::normalize(
         stringValue(str), unicode::NormalizationForm::NFC));
+    if (detail::isErrorValue(left)) return left;
+    // left/right 匿名：后续 Intl 查找、Collator 构造与 compare 调用都会分配。
+    PinGuard pinLeft(left);
     Value* right = ctx->createString(unicode::normalize(
         stringValue(that), unicode::NormalizationForm::NFC));
+    if (detail::isErrorValue(right)) return right;
+    PinGuard pinRight(right);
     // 有 Intl 时委托给 %Collator%（ECMA-402 §22.1.3.10）；否则退化为码元序。
     Value* intl = ctx->global()->lookup("Intl");
     if (intl != nullptr && detail::isObjectKind(intl->type()->kind())) {
@@ -556,8 +561,10 @@ Value* stringLocaleCompare(IContext* ctx, Value* self, size_t argc, Value* argv[
                                   argOrUndefined(ctx, argc, argv, 2)};
             Value* collator = ctx->construct(ctor, 2, ctorArgs);
             if (detail::isErrorValue(collator)) return collator;
+            PinGuard pinCollator(collator);
             Value* compare = ctx->getProperty(collator, "compare");
             if (detail::isErrorValue(compare)) return compare;
+            PinGuard pinCompare(compare);
             Value* compareArgs[2] = {left, right};
             return ctx->call(compare, collator, 2, compareArgs);
         }
