@@ -488,7 +488,11 @@ Value* asyncGeneratorFunctionCtor(IContext* ctx, Value* /*self*/, size_t argc,
 
 bool defineMethod(IContext* ctx, Value* obj, const char* name, NativeFn fn,
                   size_t length) {
-    Value* m = ctx->createNativeFunction(fn, 0);
+    // 内建方法：不可构造、无自有 prototype。
+    FunctionCreateOptions opts;
+    opts.constructible = false;
+    opts.hasPrototypeProperty = false;
+    Value* m = ctx->createNativeFunction(fn, 0, {}, opts);
     if (m == ctx->oomValue()) return false;
     ctx->setFunctionName(m, name);
     Value* len = ctx->createNumber(static_cast<double>(length));
@@ -580,6 +584,14 @@ bool registerAsyncGeneratorBuiltins(IContext* ctx) {
                             ctx->getWellKnownSymbol(WellKnownSymbol::ToStringTag),
                             ctx->createString("AsyncGeneratorFunction"), false,
                             false, true)
+            ->type()->kind() == TypeKind::Exception) {
+        return false;
+    }
+    // %AsyncGeneratorPrototype%.constructor = %AsyncGenerator%（即
+    // %AsyncGeneratorFunction.prototype% 对象），writable/enumerable=false、
+    // configurable=true（§27.6.3.2）。
+    if (ctx->defineProperty(asyncGenProto, "constructor", asyncGenFuncProto,
+                            false, false, true)
             ->type()->kind() == TypeKind::Exception) {
         return false;
     }

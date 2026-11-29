@@ -160,7 +160,11 @@ Value* generatorFunctionCtor(IContext* ctx, Value* /*self*/, size_t argc,
 // 定义原型方法（writable / 不可枚举 / 可配置），length 显式覆盖。
 bool defineMethod(IContext* ctx, Value* obj, const char* name, NativeFn fn,
                   size_t length) {
-    Value* m = ctx->createNativeFunction(fn, 0);
+    // 内建方法：不可构造、无自有 prototype。
+    FunctionCreateOptions opts;
+    opts.constructible = false;
+    opts.hasPrototypeProperty = false;
+    Value* m = ctx->createNativeFunction(fn, 0, {}, opts);
     if (m == ctx->oomValue()) return false;
     ctx->setFunctionName(m, name);
     Value* len = ctx->createNumber(static_cast<double>(length));

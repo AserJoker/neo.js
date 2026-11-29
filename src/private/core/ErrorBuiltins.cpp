@@ -120,11 +120,7 @@ Value* nativeErrorCtor(IContext* ctx, const char* ctorName, const char* errorNam
 // 注意 [[AggregateErrors]] 内部槽在规范中没有读取操作，只体现为 errors 属性，
 // 故不新增 Data 字段（ADR-040）。
 Value* aggregateErrorCtor(IContext* ctx, Value* /*self*/, size_t argc, Value* argv[]) {
-    // errors 缺失时 ToList(undefined) 会因不可迭代抛 TypeError（§20.5.7.1 step 2）
-    Value* errorsArg = argc > 0 ? argv[0] : ctx->createUndefined();
-    std::vector<Value*> items;
-    if (Value* err = detail::iterableToList(ctx, errorsArg, items)) return err;
-
+    // §20.5.7.1 步骤 3：先处理 message（ToString），再步骤 5 迭代 errors。
     std::string message;
     if (argc > 1) {
         Value* err = nullptr;
@@ -133,6 +129,11 @@ Value* aggregateErrorCtor(IContext* ctx, Value* /*self*/, size_t argc, Value* ar
         messageArgument(ctx, msgArgc, msgArgv, message, err);
         if (err != nullptr) return err;
     }
+
+    // errors 缺失时 ToList(undefined) 会因不可迭代抛 TypeError（§20.5.7.1 step 5）
+    Value* errorsArg = argc > 0 ? argv[0] : ctx->createUndefined();
+    std::vector<Value*> items;
+    if (Value* err = detail::iterableToList(ctx, errorsArg, items)) return err;
 
     Value* instance = ctx->createError(message, "AggregateError");
     if (instance == ctx->oomValue()) return instance;
@@ -306,6 +307,11 @@ bool registerNativeError(IContext* ctx, Value* errorProto, Value* errorFn,
     }
     // proto.name = name（writable/不可枚举/可配置，ES2024 §20.5.6.3.1）
     if (ctx->defineProperty(proto, "name", ctx->createString(name), true, false, true)
+            ->type()->kind() == TypeKind::Exception) {
+        return false;
+    }
+    // proto.message = ""（writable/不可枚举/可配置，ES2024 §20.5.6.3.2）
+    if (ctx->defineProperty(proto, "message", ctx->createString(""), true, false, true)
             ->type()->kind() == TypeKind::Exception) {
         return false;
     }

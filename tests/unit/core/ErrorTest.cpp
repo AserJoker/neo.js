@@ -420,11 +420,9 @@ TEST(ErrorTest, NativeErrorWithoutMessageOmitsProperty) {
     Value* fn = f.ctx->global()->lookup("RangeError");
     Value* err = f.ctx->construct(fn, 0, nullptr);
     ASSERT_EQ(err->type()->kind(), TypeKind::Error);
-    // 自有 message 不存在，沿原型链读到 Error.prototype.message = ""
+    // 实例无自有 message，沿原型链读到 NativeError.prototype.message = ""
     EXPECT_EQ(str(f.ctx->getProperty(err, "message")), "");
-    EXPECT_FALSE(neo::test::hasProperty(f.ctx, err, "message") &&
-                 f.ctx->getProperty(err, "message") !=
-                     f.ctx->getProperty(f.ctx->errorPrototype(), "message"));
+    EXPECT_FALSE(hasOwnProperty(f.ctx.get(), err, "message"));
 }
 
 TEST(ErrorTest, NativeErrorStackUsesSubclassName) {

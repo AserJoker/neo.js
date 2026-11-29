@@ -38,12 +38,12 @@ namespace {
 
 constexpr double kMaxIndex = 9007199254740991.0;  // 2^53 - 1
 
-// 规范 IsIntegerTypedArray：所有整数元素类型（含 Uint8Clamped）。
+// 规范 ValidateSharedIntegerTypedArray：仅 Int8/Uint8/Int16/Uint16/Int32/Uint32
+// 与 BigInt64/BigUint64 可用；Uint8Clamped 属于 non-Atomics-friendly（§25.4.1.1）。
 bool isIntegerKind(TypedArrayKind kind) {
     switch (kind) {
         case TypedArrayKind::Int8:
         case TypedArrayKind::Uint8:
-        case TypedArrayKind::Uint8Clamped:
         case TypedArrayKind::Int16:
         case TypedArrayKind::Uint16:
         case TypedArrayKind::Int32:
@@ -51,6 +51,7 @@ bool isIntegerKind(TypedArrayKind kind) {
         case TypedArrayKind::BigInt64:
         case TypedArrayKind::BigUint64:
             return true;
+        case TypedArrayKind::Uint8Clamped:
         case TypedArrayKind::Float32:
         case TypedArrayKind::Float64:
             return false;
@@ -425,7 +426,11 @@ Value* atomicsNotify(IContext* ctx, Value* /*self*/, size_t argc,
 
 bool defineMethod(IContext* ctx, Value* target, const char* name, NativeFn fn,
                   size_t minArgc) {
-    Value* f = ctx->createNativeFunction(fn, minArgc);
+    // 内建方法：不可构造、无自有 prototype。
+    FunctionCreateOptions opts;
+    opts.constructible = false;
+    opts.hasPrototypeProperty = false;
+    Value* f = ctx->createNativeFunction(fn, minArgc, {}, opts);
     if (f == ctx->oomValue()) return false;
     ctx->setFunctionName(f, name);
     return ctx->defineProperty(target, name, f, true, false, true)

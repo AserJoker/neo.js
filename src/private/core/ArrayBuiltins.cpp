@@ -545,7 +545,10 @@ Value* iterateArrayLike(IContext* ctx, Value* obj, uint32_t len, bool skipHoles,
             if (fastArray) {
                 // 稀疏数组空洞直接查内部表，避免每轮分配索引字符串。
                 present = static_cast<ArrayData*>(obj->data())->hasElement(k);
-            } else {
+            }
+            // 自有元素缺失（空洞或被回调删除）时仍须走完整 HasProperty：
+            // 原型链上的索引属性（可能在本轮回调期间新增）同样算 present。
+            if (!present) {
                 key = ctx->createEphemeralString(std::to_string(k));
                 keyPin.reset(key);
                 if (Value* err = hasElement(ctx, obj, key, present)) return err;
@@ -568,10 +571,11 @@ Value* arrayForEach(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
     Value* obj = toObject(ctx, self, "forEach");
     if (detail::isErrorValue(obj)) return obj;
     Value* cb = argOrUndefined(ctx, argc, argv, 0);
-    if (Value* err = requireCallable(ctx, cb, "forEach")) return err;
     Value* thisArg = argOrUndefined(ctx, argc, argv, 1);
+    // §23.1.3.13 步骤 2-3：先 LengthOfArrayLike，再 IsCallable。
     uint32_t len = 0;
     if (Value* err = lengthOfArrayLike(ctx, obj, len)) return err;
+    if (Value* err = requireCallable(ctx, cb, "forEach")) return err;
     Value* err = iterateArrayLike(ctx, obj, len, true, [&](uint32_t k, Value* v) -> Value* {
         Value* index = ctx->createEphemeralNumber(static_cast<double>(k));
         PinGuard indexPin(index);
@@ -586,12 +590,13 @@ Value* arrayMap(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
     Value* obj = toObject(ctx, self, "map");
     if (detail::isErrorValue(obj)) return obj;
     Value* cb = argOrUndefined(ctx, argc, argv, 0);
-    if (Value* err = requireCallable(ctx, cb, "map")) return err;
     Value* thisArg = argOrUndefined(ctx, argc, argv, 1);
+    // §23.1.3.19 步骤 2-4：先 LengthOfArrayLike，再 IsCallable，再 SpeciesCreate。
     // 用完整 ToLength（2^53-1）：ArraySpeciesCreate 对超过 2^32-1 的长度
     // 抛 RangeError，不能先截断到 2^32-1 再进入超长循环。
     double lenD = 0.0;
     if (Value* err = lengthOfArrayLikeFull(ctx, obj, lenD)) return err;
+    if (Value* err = requireCallable(ctx, cb, "map")) return err;
     Value* result = arraySpeciesCreate(ctx, obj, lenD);
     if (detail::isErrorValue(result)) return result;
     const uint32_t len = static_cast<uint32_t>(lenD);
@@ -610,10 +615,11 @@ Value* arrayFilter(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
     Value* obj = toObject(ctx, self, "filter");
     if (detail::isErrorValue(obj)) return obj;
     Value* cb = argOrUndefined(ctx, argc, argv, 0);
-    if (Value* err = requireCallable(ctx, cb, "filter")) return err;
     Value* thisArg = argOrUndefined(ctx, argc, argv, 1);
+    // §23.1.3.8 步骤 2-4：先 LengthOfArrayLike，再 IsCallable，再 SpeciesCreate。
     uint32_t len = 0;
     if (Value* err = lengthOfArrayLike(ctx, obj, len)) return err;
+    if (Value* err = requireCallable(ctx, cb, "filter")) return err;
     Value* result = arraySpeciesCreate(ctx, obj, 0);
     if (detail::isErrorValue(result)) return result;
     uint32_t to = 0;
@@ -636,10 +642,11 @@ Value* arraySome(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
     Value* obj = toObject(ctx, self, "some");
     if (detail::isErrorValue(obj)) return obj;
     Value* cb = argOrUndefined(ctx, argc, argv, 0);
-    if (Value* err = requireCallable(ctx, cb, "some")) return err;
     Value* thisArg = argOrUndefined(ctx, argc, argv, 1);
+    // §23.1.3.30 步骤 2-3：先 LengthOfArrayLike，再 IsCallable。
     uint32_t len = 0;
     if (Value* err = lengthOfArrayLike(ctx, obj, len)) return err;
+    if (Value* err = requireCallable(ctx, cb, "some")) return err;
     Value* err = iterateArrayLike(ctx, obj, len, true, [&](uint32_t k, Value* v) -> Value* {
         Value* index = ctx->createEphemeralNumber(static_cast<double>(k));
         PinGuard indexPin(index);
@@ -656,10 +663,11 @@ Value* arrayEvery(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
     Value* obj = toObject(ctx, self, "every");
     if (detail::isErrorValue(obj)) return obj;
     Value* cb = argOrUndefined(ctx, argc, argv, 0);
-    if (Value* err = requireCallable(ctx, cb, "every")) return err;
     Value* thisArg = argOrUndefined(ctx, argc, argv, 1);
+    // §23.1.3.5 步骤 2-3：先 LengthOfArrayLike，再 IsCallable。
     uint32_t len = 0;
     if (Value* err = lengthOfArrayLike(ctx, obj, len)) return err;
+    if (Value* err = requireCallable(ctx, cb, "every")) return err;
     Value* err = iterateArrayLike(ctx, obj, len, true, [&](uint32_t k, Value* v) -> Value* {
         Value* index = ctx->createEphemeralNumber(static_cast<double>(k));
         PinGuard indexPin(index);
@@ -679,11 +687,12 @@ Value* arrayFindImpl(IContext* ctx, Value* self, size_t argc, Value* argv[],
     Value* obj = toObject(ctx, self, method);
     if (detail::isErrorValue(obj)) return obj;
     Value* cb = argOrUndefined(ctx, argc, argv, 0);
-    if (Value* err = requireCallable(ctx, cb, method)) return err;
     Value* thisArg = argOrUndefined(ctx, argc, argv, 1);
+    // §23.1.3.10 步骤 2-3：先 LengthOfArrayLike，再 IsCallable。
     // 完整 ToLength（2^53-1）：findLast 从末尾开始，截断会漏掉近上限索引。
     double len = 0.0;
     if (Value* err = lengthOfArrayLikeFull(ctx, obj, len)) return err;
+    if (Value* err = requireCallable(ctx, cb, method)) return err;
     if (len == 0.0) return returnIndex ? ctx->createNumber(-1.0) : ctx->createUndefined();
     for (double step = 0.0; step < len; step += 1.0) {
         double k = fromEnd ? len - 1.0 - step : step;
@@ -718,11 +727,12 @@ Value* arrayReduceImpl(IContext* ctx, Value* self, size_t argc, Value* argv[],
     Value* obj = toObject(ctx, self, fromEnd ? "reduceRight" : "reduce");
     if (detail::isErrorValue(obj)) return obj;
     Value* cb = argOrUndefined(ctx, argc, argv, 0);
+    // §23.1.3.24 步骤 2-3：先 LengthOfArrayLike，再 IsCallable。
+    double len = 0.0;
+    if (Value* err = lengthOfArrayLikeFull(ctx, obj, len)) return err;
     if (Value* err = requireCallable(ctx, cb, fromEnd ? "reduceRight" : "reduce")) {
         return err;
     }
-    double len = 0.0;
-    if (Value* err = lengthOfArrayLikeFull(ctx, obj, len)) return err;
 
     double step = 0.0;
     Value* accumulator = nullptr;
