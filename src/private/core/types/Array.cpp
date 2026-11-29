@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
 #include <string>
 
 namespace neo::core {
@@ -191,8 +192,14 @@ Value* ArrayType::getOwnProperty(IContext* ctx, Value* self, const PropertyKey& 
     return getObjectType()->getOwnProperty(ctx, self, key, exists, out);
 }
 
-Value* ArrayType::ownKeys(IContext* ctx, Value* self, std::vector<Value*>& out) const {
+Value* ArrayType::ownKeys(IContext* ctx, Value* self, std::vector<Value*>& out,
+                          std::vector<std::unique_ptr<PinGuard>>* pins) const {
     auto* d = static_cast<ArrayData*>(self->data());
+    // 键是匿名 Value：逐键 pin 到调用方容器，保证跨后续 createString 存活。
+    auto keep = [&](Value* k) {
+        out.push_back(k);
+        if (pins != nullptr) pins->push_back(std::make_unique<PinGuard>(k));
+    };
     std::vector<uint32_t> indices;
     indices.reserve(d->elements.size());
     for (const auto& [index, prop] : d->elements) {
@@ -203,23 +210,23 @@ Value* ArrayType::ownKeys(IContext* ctx, Value* self, std::vector<Value*>& out) 
     for (uint32_t index : indices) {
         Value* k = ctx->createString(std::to_string(index));
         if (k == ctx->oomValue()) return k;
-        out.push_back(k);
+        keep(k);
     }
     Value* lenKey = ctx->createString("length");
     if (lenKey == ctx->oomValue()) return lenKey;
-    out.push_back(lenKey);
+    keep(lenKey);
     for (const std::string& name : d->order) {
         uint32_t index = 0;
         if (parseArrayIndex(name, index)) continue;
         if (d->properties.find(name) == d->properties.end()) continue;
         Value* k = ctx->createString(name);
         if (k == ctx->oomValue()) return k;
-        out.push_back(k);
+        keep(k);
     }
     for (const void* ident : d->symbolOrder) {
         auto it = d->symbols.find(ident);
         if (it == d->symbols.end()) continue;
-        out.push_back(it->second.key);
+        keep(it->second.key);
     }
     return nullptr;
 }

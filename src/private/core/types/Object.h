@@ -129,7 +129,8 @@ public:
 // 非对象（原始值）返回空 vector。成功返回 nullptr 并写入 out；
 // Proxy trap 抛错返回 Exception/Fatal。返回的 Value* 均已归属 current scope。
 Value* ownPropertyKeys(IContext* ctx, Value* obj, bool enumerableOnly,
-                       bool includeSymbols, std::vector<Value*>& out);
+                       bool includeSymbols, std::vector<Value*>& out,
+                       std::vector<std::unique_ptr<PinGuard>>* pins = nullptr);
 
 // ToPropertyKey（ES2024 §7.1.19）：把任意 Value* 规范化为 PropertyKey。
 // 成功返回 nullptr；失败返回 Exception/Fatal（对象键的 ToPrimitive 抛错等）。

@@ -18,6 +18,7 @@
 #include "core/types/Object.h"
 #include "core/types/TypeBehavior.h"
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -176,7 +177,10 @@ Value* reflectOwnKeys(IContext* ctx, Value* /*self*/, size_t argc, Value* argv[]
     Value* target = requireObject(ctx, argc > 0 ? argv[0] : nullptr, "ownKeys");
     if (detail::isErrorValue(target)) return target;
     std::vector<Value*> keys;
-    if (Value* err = neo::core::ownPropertyKeys(ctx, target, false, true, keys)) return err;
+    std::vector<std::unique_ptr<PinGuard>> keyPins;
+    if (Value* err = neo::core::ownPropertyKeys(ctx, target, false, true, keys, &keyPins)) {
+        return err;
+    }
     return keysToArray(ctx, keys);
 }
 

@@ -57,7 +57,8 @@ public:
     // 索引与 length 的自有属性（逐元素描述符）。
     Value* getOwnProperty(IContext* ctx, Value* self, const PropertyKey& key, bool& exists,
                           Property& out) const override;
-    Value* ownKeys(IContext* ctx, Value* self, std::vector<Value*>& out) const override;
+    Value* ownKeys(IContext* ctx, Value* self, std::vector<Value*>& out,
+                   std::vector<std::unique_ptr<PinGuard>>* pins = nullptr) const override;
 
     // 运算：ToPrimitive → join(",") → 按 JS 规则参与运算
     Value* add(IContext* ctx, Value* a, Value* b) override;

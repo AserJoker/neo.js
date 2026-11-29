@@ -1055,6 +1055,8 @@ std::vector<uint16_t> toUtf16(std::string_view s) {
 Value* arraySort(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
     Value* obj = toObject(ctx, self, "sort");
     if (detail::isErrorValue(obj)) return obj;
+    // obj 匿名：读取元素、排序比较与写回都会分配。
+    PinGuard pinObj(obj);
     Value* comparator = nullptr;
     if (argc > 0 && argv[0]->type()->kind() != TypeKind::Undefined) {
         if (!detail::isCallable(argv[0])) {
@@ -1067,6 +1069,8 @@ Value* arraySort(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
 
     std::vector<Value*> values;
     values.reserve(len);
+    // 元素来自匿名 getProperty：后续取元素、比较器调用都会分配，须全程钉住。
+    std::vector<PinGuard> valuePins(len);
     for (uint32_t k = 0; k < len; ++k) {
         Value* key = indexKey(ctx, k);
         bool present = false;
@@ -1074,6 +1078,7 @@ Value* arraySort(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
         if (!present) continue;
         Value* v = ctx->getProperty(obj, key);
         if (detail::isErrorValue(v)) return v;
+        valuePins[values.size()].reset(v);
         values.push_back(v);
     }
 
@@ -1095,6 +1100,7 @@ Value* arraySort(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
                 failure = r;
                 return false;
             }
+            PinGuard pinR(r);
             Value* n = detail::toNumberValue(ctx, r);
             if (detail::isErrorValue(n)) {
                 failed = true;
@@ -1111,6 +1117,7 @@ Value* arraySort(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
             failure = xs;
             return false;
         }
+        PinGuard pinXs(xs);
         Value* ys = detail::toStringValue(ctx, y);
         if (detail::isErrorValue(ys)) {
             failed = true;
@@ -1144,6 +1151,8 @@ Value* flattenInto(IContext* ctx, Value* target, uint32_t& targetIndex, Value* s
         if (!present) continue;
         Value* value = ctx->getProperty(source, key);
         if (detail::isErrorValue(value)) return value;
+        // value 匿名：lengthOfArrayLike/createData 都会分配。
+        PinGuard pinValue(value);
         if (depth > 0.0 && isArrayValue(value)) {
             uint32_t innerLen = 0;
             if (Value* err = lengthOfArrayLike(ctx, value, innerLen)) return err;
@@ -1175,6 +1184,8 @@ Value* arrayFlat(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
     }
     Value* result = arraySpeciesCreate(ctx, obj, 0);
     if (detail::isErrorValue(result)) return result;
+    // result 匿名：flattenInto 内 getProperty/createData 都会分配。
+    PinGuard pinResult(result);
     uint32_t targetIndex = 0;
     if (Value* err = flattenInto(ctx, result, targetIndex, obj, len, depth, 0)) return err;
     return result;
@@ -1190,6 +1201,8 @@ Value* arrayFlatMap(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
     if (Value* err = lengthOfArrayLike(ctx, obj, len)) return err;
     Value* result = arraySpeciesCreate(ctx, obj, 0);
     if (detail::isErrorValue(result)) return result;
+    // result 匿名：循环内 call/flattenInto/createData 都会分配。
+    PinGuard pinResult(result);
     uint32_t targetIndex = 0;
     for (uint32_t k = 0; k < len; ++k) {
         Value* key = indexKey(ctx, k);
@@ -1198,11 +1211,14 @@ Value* arrayFlatMap(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
         if (!present) continue;
         Value* v = ctx->getProperty(obj, key);
         if (detail::isErrorValue(v)) return v;
+        // v 匿名：创建 index 与调用回调之间可能触发 GC。
+        PinGuard pinV(v);
         Value* index = ctx->createEphemeralNumber(static_cast<double>(k));
         PinGuard indexPin(index);
         Value* callArgs[3] = {v, index, obj};
         Value* mapped = ctx->call(cb, thisArg, 3, callArgs);
         if (detail::isErrorValue(mapped)) return mapped;
+        PinGuard pinMapped(mapped);
         if (isArrayValue(mapped)) {
             uint32_t innerLen = 0;
             if (Value* err = lengthOfArrayLike(ctx, mapped, innerLen)) return err;
@@ -1351,8 +1367,10 @@ Value* arrayFrom(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
         Value* result = useDefault ? ctx->createArray()
                                    : ctx->construct(self, 0, nullptr);
         if (detail::isErrorValue(result)) return result;
+        PinGuard pinResult(result);
         Value* iterator = detail::getIterator(ctx, items);
         if (detail::isErrorValue(iterator)) return iterator;
+        PinGuard pinIterator(iterator);
         uint32_t k = 0;
         for (;;) {
             Value* nextResult = detail::iteratorNext(ctx, iterator);
@@ -1369,6 +1387,7 @@ Value* arrayFrom(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
             if (detail::isErrorValue(value)) {
                 return detail::iteratorClose(ctx, iterator, value);
             }
+            PinGuard pinValue(value);
             if (mapping) {
                 Value* callArgs[2] = {
                     value, ctx->createNumber(static_cast<double>(k))};
@@ -1390,15 +1409,18 @@ Value* arrayFrom(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
 
     Value* arrayLike = toObject(ctx, items, "from");
     if (detail::isErrorValue(arrayLike)) return arrayLike;
+    PinGuard pinArrayLike(arrayLike);
     uint32_t len = 0;
     if (Value* err = lengthOfArrayLike(ctx, arrayLike, len)) return err;
     Value* lenValue = ctx->createNumber(static_cast<double>(len));
     Value* result = useDefault ? ctx->createArray()
                                : ctx->construct(self, 1, &lenValue);
     if (detail::isErrorValue(result)) return result;
+    PinGuard pinResult(result);
     for (uint32_t k = 0; k < len; ++k) {
         Value* value = ctx->getProperty(arrayLike, indexKey(ctx, k));
         if (detail::isErrorValue(value)) return value;
+        PinGuard pinValue(value);
         if (mapping) {
             Value* callArgs[2] = {value, ctx->createNumber(static_cast<double>(k))};
             value = ctx->call(mapfn, thisArg, 2, callArgs);
@@ -1422,6 +1444,7 @@ Value* arrayOf(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
                         ? ctx->createArray()
                         : ctx->construct(self, 1, &lenValue);
     if (detail::isErrorValue(result)) return result;
+    PinGuard pinResult(result);
     for (size_t i = 0; i < argc; ++i) {
         if (Value* err = createData(ctx, result,
                                     indexKey(ctx, static_cast<uint32_t>(i)), argv[i])) {

@@ -281,6 +281,8 @@ bool TypedArrayType::indexedLengthWritable(Value* /*self*/) const { return false
 Value* TypedArrayType::setWithReceiver(IContext* ctx, Value* self,
                                        const PropertyKey& key, Value* value,
                                        Value* receiver) {
+    // key.value 可能是匿名键：canonicalNumericIndex 会分配，须先钉住。
+    PinGuard pinKey(key.value);
     TypedArrayData* d = asTypedArray(self);
     if (d != nullptr && !key.isSymbol) {
         double numeric = 0;

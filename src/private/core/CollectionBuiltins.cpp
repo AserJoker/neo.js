@@ -120,13 +120,17 @@ Value* addEntriesFromIterable(IContext* ctx, Value* target, Value* iterable,
         return detail::typeError(ctx, std::string("'") + adderName +
                                           "' is not a function");
     }
+    PinGuard pinAdder(adder);
     Value* iterator = detail::getIterator(ctx, iterable);
     if (detail::isErrorValue(iterator)) return iterator;
+    // iterator 匿名：整个迭代期间每次 next/取值都会分配。
+    PinGuard pinIterator(iterator);
     for (;;) {
         Value* result = detail::iteratorNext(ctx, iterator);
         if (detail::isErrorValue(result)) {
             return detail::iteratorClose(ctx, iterator, result);
         }
+        PinGuard pinResult(result);
         Value* err = nullptr;
         const bool done = detail::iteratorComplete(ctx, result, err);
         if (err != nullptr) return detail::iteratorClose(ctx, iterator, err);
@@ -135,6 +139,7 @@ Value* addEntriesFromIterable(IContext* ctx, Value* target, Value* iterable,
         if (detail::isErrorValue(item)) {
             return detail::iteratorClose(ctx, iterator, item);
         }
+        PinGuard pinItem(item);
         Value* args[2];
         size_t n = 1;
         if (mapEntry) {
@@ -147,10 +152,12 @@ Value* addEntriesFromIterable(IContext* ctx, Value* target, Value* iterable,
             if (detail::isErrorValue(key)) {
                 return detail::iteratorClose(ctx, iterator, key);
             }
+            PinGuard pinKey(key);
             Value* value = ctx->getProperty(item, "1");
             if (detail::isErrorValue(value)) {
                 return detail::iteratorClose(ctx, iterator, value);
             }
+            PinGuard pinValue(value);
             args[0] = key;
             args[1] = value;
             n = 2;
@@ -159,6 +166,7 @@ Value* addEntriesFromIterable(IContext* ctx, Value* target, Value* iterable,
         }
         Value* r = ctx->call(adder, target, n, args);
         if (detail::isErrorValue(r)) {
+            PinGuard pinR(r);
             return detail::iteratorClose(ctx, iterator, r);
         }
     }
@@ -167,6 +175,8 @@ Value* addEntriesFromIterable(IContext* ctx, Value* target, Value* iterable,
 Value* mapConstruct(IContext* ctx, Value* /*self*/, size_t argc, Value* argv[]) {
     Value* map = ctx->createCollection(CollectionKind::Map);
     if (detail::isErrorValue(map)) return map;
+    // map 匿名：迭代初始化会分配并触发 GC。
+    PinGuard pinMap(map);
     if (argc == 0) return map;
     if (Value* err = addEntriesFromIterable(ctx, map, argv[0], "set", true)) {
         return err;
@@ -228,6 +238,7 @@ Value* mapGroupBy(IContext* ctx, Value* /*self*/, size_t argc, Value* argv[]) {
 Value* setConstruct(IContext* ctx, Value* /*self*/, size_t argc, Value* argv[]) {
     Value* set = ctx->createCollection(CollectionKind::Set);
     if (detail::isErrorValue(set)) return set;
+    PinGuard pinSet(set);
     if (argc == 0) return set;
     if (Value* err = addEntriesFromIterable(ctx, set, argv[0], "add", false)) {
         return err;
@@ -238,6 +249,7 @@ Value* setConstruct(IContext* ctx, Value* /*self*/, size_t argc, Value* argv[]) 
 Value* weakMapConstruct(IContext* ctx, Value* /*self*/, size_t argc, Value* argv[]) {
     Value* map = ctx->createCollection(CollectionKind::WeakMap);
     if (detail::isErrorValue(map)) return map;
+    PinGuard pinMap(map);
     if (argc == 0) return map;
     if (Value* err = addEntriesFromIterable(ctx, map, argv[0], "set", true)) {
         return err;
@@ -248,6 +260,7 @@ Value* weakMapConstruct(IContext* ctx, Value* /*self*/, size_t argc, Value* argv
 Value* weakSetConstruct(IContext* ctx, Value* /*self*/, size_t argc, Value* argv[]) {
     Value* set = ctx->createCollection(CollectionKind::WeakSet);
     if (detail::isErrorValue(set)) return set;
+    PinGuard pinSet(set);
     if (argc == 0) return set;
     if (Value* err = addEntriesFromIterable(ctx, set, argv[0], "add", false)) {
         return err;

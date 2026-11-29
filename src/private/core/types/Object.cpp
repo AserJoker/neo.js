@@ -19,6 +19,7 @@
 #include "core/types/TypeBehavior.h"
 
 #include <algorithm>
+#include <memory>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -133,6 +134,9 @@ Value* partialPropertyDescriptorFromValue(IContext* ctx, Value* descObj,
                                           PropertyDescriptor& out) {
     out = PropertyDescriptor{};
 
+    // 逐字段读取会分配；先前读到的字段值须钉住到本函数结束。
+    std::vector<std::unique_ptr<PinGuard>> fieldPins;
+
     // 规范用 HasProperty 判定字段是否存在：显式 {value: undefined} 也算“存在”，
     // 与“字段缺失（不修改）”语义不同，不能用 Get 的结果是否为 undefined 代替。
     auto read = [&](const char* name, bool& has, Value*& value) -> Value* {
@@ -144,7 +148,9 @@ Value* partialPropertyDescriptorFromValue(IContext* ctx, Value* descObj,
             return nullptr;
         }
         value = ctx->getProperty(descObj, ctx->createString(name));
-        return isErrorResult(value) ? value : nullptr;
+        if (isErrorResult(value)) return value;
+        fieldPins.push_back(std::make_unique<PinGuard>(value));
+        return nullptr;
     };
 
     Value* enumerableV = nullptr;
@@ -245,6 +251,12 @@ Value* propertyDescriptorFromValue(IContext* ctx, Value* descObj, Property& out)
 // Proxy 覆写此方法，把部分描述符原样交给 trap。
 Value* IType::definePropertyFromDescriptor(IContext* ctx, Value* self, const PropertyKey& key,
                                            const PropertyDescriptor& desc) {
+    // key 与描述符字段常是刚读取的匿名 Value：getOwnProperty 会分配，
+    // 须全程钉住，否则 getter/setter/value 可能在应用前被回收（P4 窗口）。
+    PinGuard pinKey(key.value);
+    PinGuard pinGetter(desc.getter);
+    PinGuard pinSetter(desc.setter);
+    PinGuard pinValue(desc.value);
     bool exists = false;
     Property current;
     if (Value* err = getOwnProperty(ctx, self, key, exists, current)) return err;
@@ -260,7 +272,10 @@ Value* IType::definePropertyFromDescriptor(IContext* ctx, Value* self, const Pro
 Value* propertyDescriptorToValue(IContext* ctx, const Property& p) {
     Value* obj = ctx->createObject();
     if (obj == ctx->oomValue()) return obj;
+    // obj 匿名：def 内 createString/defineProperty 都会分配。
+    PinGuard pinObj(obj);
     auto def = [&](const char* name, Value* v) -> Value* {
+        PinGuard pinV(v);
         Value* r = ctx->defineProperty(obj, ctx->createString(name), v, true, true, true);
         return isErrorResult(r) ? r : nullptr;
     };
@@ -283,7 +298,9 @@ Value* propertyDescriptorToValue(IContext* ctx, const Property& p) {
 Value* partialPropertyDescriptorToValue(IContext* ctx, const PropertyDescriptor& desc) {
     Value* obj = ctx->createObject();
     if (obj == ctx->oomValue()) return obj;
+    PinGuard pinObj(obj);
     auto def = [&](const char* name, Value* v) -> Value* {
+        PinGuard pinV(v);
         Value* r = ctx->defineProperty(obj, ctx->createString(name), v, true, true, true);
         return isErrorResult(r) ? r : nullptr;
     };
@@ -373,6 +390,9 @@ Value* ordinaryGet(IContext* ctx, Value* obj, const PropertyKey& key, Value* rec
 
 Value* ordinarySet(IContext* ctx, Value* obj, const PropertyKey& key, Value* value,
                    Value* receiver) {
+    // key.value 可能是 toPropertyKey 刚创建的匿名键（数字键转字符串）：
+    // 后续 getOwnProperty/defineProperty 会分配并触发 GC，须先钉住。
+    PinGuard pinKey(key.value);
     Property own;
     bool hasOwn = false;
     if (Value* err = obj->type()->getOwnProperty(ctx, obj, key, hasOwn, own)) return err;
@@ -427,6 +447,7 @@ Value* ordinarySet(IContext* ctx, Value* obj, const PropertyKey& key, Value* val
 }
 
 Value* ordinaryHas(IContext* ctx, Value* obj, const PropertyKey& key) {
+    PinGuard pinKey(key.value);
     Property desc;
     bool exists = false;
     if (Value* err = obj->type()->getOwnProperty(ctx, obj, key, exists, desc)) return err;
@@ -441,6 +462,7 @@ Value* ordinaryHas(IContext* ctx, Value* obj, const PropertyKey& key) {
 }
 
 Value* ordinaryDelete(IContext* ctx, Value* obj, const PropertyKey& key) {
+    PinGuard pinKey(key.value);
     Property desc;
     bool exists = false;
     if (Value* err = obj->type()->getOwnProperty(ctx, obj, key, exists, desc)) return err;
@@ -527,9 +549,17 @@ Value* IType::getOwnProperty(IContext* ctx, Value* self, const PropertyKey& key,
     return nullptr;
 }
 
-Value* IType::ownKeys(IContext* ctx, Value* self, std::vector<Value*>& out) const {
+Value* IType::ownKeys(IContext* ctx, Value* self, std::vector<Value*>& out,
+                      std::vector<std::unique_ptr<PinGuard>>* pins) const {
     if (!kindHasObjectLayout(kind())) return nullptr;
     auto* d = static_cast<ObjectData*>(self->data());
+
+    // 键是匿名 Value：每次 createString 都可能触发 GC 回收先前生成的键。
+    // 逐键 pin 到调用方容器，保证跨后续分配存活（P4 分配窗口）。
+    auto keep = [&](Value* k) {
+        out.push_back(k);
+        if (pins != nullptr) pins->push_back(std::make_unique<PinGuard>(k));
+    };
 
     // 1. 数组索引（升序）：索引型 exotic 的元素 + 普通对象 properties 中的数字串键
     std::vector<uint32_t> indices;
@@ -548,7 +578,7 @@ Value* IType::ownKeys(IContext* ctx, Value* self, std::vector<Value*>& out) cons
     for (uint32_t index : indices) {
         Value* k = ctx->createString(std::to_string(index));
         if (k == ctx->oomValue()) return k;
-        out.push_back(k);
+        keep(k);
     }
 
     // 2. 字符串键（插入序，跳过已作为索引输出的键）。
@@ -556,7 +586,7 @@ Value* IType::ownKeys(IContext* ctx, Value* self, std::vector<Value*>& out) cons
     if (hasIndexedLength(self)) {
         Value* k = ctx->createString("length");
         if (k == ctx->oomValue()) return k;
-        out.push_back(k);
+        keep(k);
     }
     for (const std::string& name : d->order) {
         uint32_t index = 0;
@@ -564,14 +594,14 @@ Value* IType::ownKeys(IContext* ctx, Value* self, std::vector<Value*>& out) cons
         if (d->properties.find(name) == d->properties.end()) continue;
         Value* k = ctx->createString(name);
         if (k == ctx->oomValue()) return k;
-        out.push_back(k);
+        keep(k);
     }
 
     // 3. symbol 键（插入序）
     for (const void* ident : d->symbolOrder) {
         auto it = d->symbols.find(ident);
         if (it == d->symbols.end()) continue;
-        out.push_back(it->second.key);
+        keep(it->second.key);
     }
     return nullptr;
 }
@@ -682,6 +712,7 @@ Value* ObjectType::deleteProperty(IContext* ctx, Value* self, Value* key) {
 Value* ObjectType::defineProperty(IContext* ctx, Value* self, Value* key,
                                   Value* value, bool writable, bool enumerable,
                                   bool configurable) {
+    PinGuard pinKey(key);
     auto* d = static_cast<ObjectData*>(self->data());
     PropertyKey pk;
     if (Value* err = toPropertyKey(ctx, key, pk)) return err;
@@ -728,6 +759,7 @@ Value* ObjectType::defineProperty(IContext* ctx, Value* self, Value* key,
 
 Value* ObjectType::defineAccessor(IContext* ctx, Value* self, Value* key, Value* getter,
                                   Value* setter, bool enumerable, bool configurable) {
+    PinGuard pinKey(key);
     PropertyKey pk;
     if (Value* err = toPropertyKey(ctx, key, pk)) return err;
     // getter/setter 须为 Function 或 null（ES2024 §10.1.6.3 ValidateAndApplyPropertyDescriptor）
@@ -892,11 +924,15 @@ IData* ObjectData::clone(neo::infra::IAllocator* /*alloc*/) const {
 // 经内部方法 ownKeys 取全部键（Proxy 会触发 ownKeys trap），再按需过滤：
 // enumerableOnly 走 getOwnProperty（Proxy 会触发 getOwnPropertyDescriptor trap）。
 Value* ownPropertyKeys(IContext* ctx, Value* obj, bool enumerableOnly,
-                       bool includeSymbols, std::vector<Value*>& out) {
+                       bool includeSymbols, std::vector<Value*>& out,
+                       std::vector<std::unique_ptr<PinGuard>>* pins) {
     if (!detail::isObjectKind(obj->type()->kind())) return nullptr;
 
+    // ownKeys 产物是匿名 Value；过滤期间会调用 toPropertyKey/getOwnProperty
+    // 触发分配，必须由本地 pins 保活。
     std::vector<Value*> all;
-    if (Value* err = obj->type()->ownKeys(ctx, obj, all)) return err;
+    std::vector<std::unique_ptr<PinGuard>> allPins;
+    if (Value* err = obj->type()->ownKeys(ctx, obj, all, &allPins)) return err;
 
     for (Value* k : all) {
         bool isSymbol = k->type()->kind() == TypeKind::Symbol;
@@ -912,6 +948,7 @@ Value* ownPropertyKeys(IContext* ctx, Value* obj, bool enumerableOnly,
             if (!exists || !desc.enumerable) continue;
         }
         out.push_back(k);
+        if (pins != nullptr) pins->push_back(std::make_unique<PinGuard>(k));
     }
     return nullptr;
 }

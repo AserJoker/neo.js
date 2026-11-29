@@ -61,8 +61,8 @@ public:
     // 内部方法层（逐跳分派入口）。
     Value* getOwnProperty(IContext* ctx, Value* self, const PropertyKey& key,
                           bool& exists, Property& out) const override;
-    Value* ownKeys(IContext* ctx, Value* self,
-                   std::vector<Value*>& out) const override;
+    Value* ownKeys(IContext* ctx, Value* self, std::vector<Value*>& out,
+                   std::vector<std::unique_ptr<PinGuard>>* pins = nullptr) const override;
     Value* getWithReceiver(IContext* ctx, Value* self, const PropertyKey& key,
                            Value* receiver) override;
     Value* setWithReceiver(IContext* ctx, Value* self, const PropertyKey& key,

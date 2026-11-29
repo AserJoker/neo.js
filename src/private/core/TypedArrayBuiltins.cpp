@@ -29,6 +29,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -122,6 +123,8 @@ Value* makeTypedArray(IContext* ctx, TypedArrayKind kind, size_t length) {
     const size_t elemSize = typedArrayElementSize(kind);
     Value* buffer = ctx->createArrayBuffer(length * elemSize);
     if (detail::isErrorValue(buffer)) return buffer;
+    // buffer 只被 C++ 局部引用；createTypedArray 分配时可能触发 GC。
+    PinGuard pinBuffer(buffer);
     return ctx->createTypedArray(buffer, 0, length, kind);
 }
 
@@ -140,10 +143,13 @@ Value* collectElements(IContext* ctx, Value* src, std::vector<Value*>& out) {
     uint32_t len = 0;
     if (Value* err = detail::lengthOf(ctx, src, len)) return err;
     out.reserve(len);
+    std::vector<std::unique_ptr<PinGuard>> pins;
+    pins.reserve(len);
     for (uint32_t i = 0; i < len; ++i) {
         Value* v = ctx->getProperty(src, ctx->createString(std::to_string(i)));
         if (detail::isErrorValue(v)) return v;
         out.push_back(v);
+        pins.push_back(std::make_unique<PinGuard>(v));
     }
     return nullptr;
 }
@@ -151,8 +157,15 @@ Value* collectElements(IContext* ctx, Value* src, std::vector<Value*>& out) {
 // 按 kind 把元素列表写入新建的 TypedArray。
 Value* fromElements(IContext* ctx, TypedArrayKind kind,
                     const std::vector<Value*>& items) {
+    // items 仅被 C++ 向量引用，写入过程中 ToNumber 等可能触发 GC。
+    std::vector<std::unique_ptr<PinGuard>> itemPins;
+    itemPins.reserve(items.size());
+    for (Value* item : items) {
+        itemPins.push_back(std::make_unique<PinGuard>(item));
+    }
     Value* result = makeTypedArray(ctx, kind, items.size());
     if (detail::isErrorValue(result)) return result;
+    PinGuard pinResult(result);
     TypedArrayData* d = asTypedArray(result);
     for (size_t i = 0; i < items.size(); ++i) {
         if (Value* err = typedArrayWriteElement(ctx, d, i, items[i])) return err;
@@ -214,8 +227,10 @@ Value* typedArraySpeciesCreate(IContext* ctx, Value* exemplar,
     if (detail::isErrorValue(defaultCtor)) return defaultCtor;
     Value* ctor = typedArraySpeciesConstructor(ctx, exemplar, defaultCtor);
     if (detail::isErrorValue(ctor)) return ctor;
+    PinGuard pinCtor(ctor);
     Value* countValue = ctx->createNumber(static_cast<double>(count));
     if (countValue == ctx->oomValue()) return countValue;
+    PinGuard pinCount(countValue);
     if (Value* err = typedArrayCreate(ctx, ctor, 1, &countValue, resultOut, out)) {
         return err;
     }
@@ -275,10 +290,13 @@ Value* typedArrayConstruct(IContext* ctx, TypedArrayKind kind, size_t argc,
             }
             std::vector<Value*> items;
             items.reserve(src->length);
+            std::vector<std::unique_ptr<PinGuard>> pins;
+            pins.reserve(src->length);
             for (size_t i = 0; i < src->length; ++i) {
                 Value* v = typedArrayReadElement(ctx, src, i);
                 if (detail::isErrorValue(v)) return v;
                 items.push_back(v);
+                pins.push_back(std::make_unique<PinGuard>(v));
             }
             return fromElements(ctx, kind, items);
         }
@@ -406,6 +424,7 @@ Value* typedArraySet(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
         for (size_t i = 0; i < src->length; ++i) {
             Value* v = typedArrayReadElement(ctx, src, i);
             if (detail::isErrorValue(v)) return v;
+            PinGuard pinV(v);
             if (Value* err = typedArrayWriteElement(ctx, d, offset + i, v)) {
                 return err;
             }
@@ -427,6 +446,7 @@ Value* typedArraySet(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
         Value* v =
             ctx->getProperty(argv[0], ctx->createString(std::to_string(i)));
         if (detail::isErrorValue(v)) return v;
+        PinGuard pinV(v);
         if (Value* err = typedArrayWriteElement(ctx, d, offset + i, v)) return err;
     }
     return ctx->createUndefined();
@@ -451,12 +471,14 @@ Value* typedArraySubarray(IContext* ctx, Value* self, size_t argc, Value* argv[]
     const size_t elemSize = typedArrayElementSize(d->kind);
     const size_t newLength = end - begin;
     const size_t beginByteOffset = d->byteOffset + begin * elemSize;
-    Value* args[3] = {d->buffer,
-                      ctx->createNumber(static_cast<double>(beginByteOffset)),
-                      ctx->createNumber(static_cast<double>(newLength))};
-    if (args[1] == ctx->oomValue() || args[2] == ctx->oomValue()) {
-        return ctx->oomValue();
-    }
+    // 逐个创建并立即 pin：后一个 createNumber 的分配可能回收前一个匿名值。
+    Value* offsetValue = ctx->createNumber(static_cast<double>(beginByteOffset));
+    if (offsetValue == ctx->oomValue()) return offsetValue;
+    PinGuard pinOffset(offsetValue);
+    Value* lengthValue = ctx->createNumber(static_cast<double>(newLength));
+    if (lengthValue == ctx->oomValue()) return lengthValue;
+    PinGuard pinLength(lengthValue);
+    Value* args[3] = {d->buffer, offsetValue, lengthValue};
     Value* defaultCtor = typedArrayDefaultCtor(ctx, d->kind);
     if (defaultCtor == nullptr) {
         return detail::typeError(ctx, "TypedArray constructor is not defined");
@@ -490,6 +512,7 @@ Value* typedArraySlice(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
     if (Value* err = typedArraySpeciesCreate(ctx, self, d->kind, count, result, rd)) {
         return err;
     }
+    PinGuard pinResult(result);
     // Species 构造可能执行用户代码并分离源缓冲区（§23.2.3.26）。
     if (count > 0 && isDetached(d)) {
         return detail::typeError(ctx, "TypedArray buffer is detached");
@@ -497,6 +520,7 @@ Value* typedArraySlice(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
     for (size_t i = 0; i < count; ++i) {
         Value* v = typedArrayReadElement(ctx, d, begin + i);
         if (detail::isErrorValue(v)) return v;
+        PinGuard pinV(v);
         if (Value* err = typedArrayWriteElement(ctx, rd, i, v)) return err;
     }
     return result;
@@ -521,6 +545,7 @@ Value* typedArrayFill(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
     // 值只转换一次（§23.2.3.8）。
     Value* converted = typedArrayConvertElement(ctx, d->kind, value);
     if (detail::isErrorValue(converted)) return converted;
+    PinGuard pinConverted(converted);
     if (isDetached(d)) {
         return detail::typeError(ctx, "TypedArray buffer is detached");
     }
@@ -619,7 +644,11 @@ Value* typedArrayForEach(IContext* ctx, Value* self, size_t argc, Value* argv[])
     for (size_t i = 0; i < d->length; ++i) {
         Value* v = typedArrayReadElement(ctx, d, i);
         if (detail::isErrorValue(v)) return v;
-        Value* args[3] = {v, ctx->createNumber(static_cast<double>(i)), self};
+        PinGuard pinV(v);
+        Value* k = ctx->createNumber(static_cast<double>(i));
+        if (k == ctx->oomValue()) return k;
+        PinGuard pinK(k);
+        Value* args[3] = {v, k, self};
         Value* r = ctx->call(argv[0], thisArg, 3, args);
         if (detail::isErrorValue(r)) return r;
     }
@@ -638,12 +667,18 @@ Value* typedArrayMap(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
     if (Value* err = typedArraySpeciesCreate(ctx, self, d->kind, d->length, result, rd)) {
         return err;
     }
+    PinGuard pinResult(result);
     for (size_t i = 0; i < d->length; ++i) {
         Value* v = typedArrayReadElement(ctx, d, i);
         if (detail::isErrorValue(v)) return v;
-        Value* args[3] = {v, ctx->createNumber(static_cast<double>(i)), self};
+        PinGuard pinV(v);
+        Value* k = ctx->createNumber(static_cast<double>(i));
+        if (k == ctx->oomValue()) return k;
+        PinGuard pinK(k);
+        Value* args[3] = {v, k, self};
         Value* mapped = ctx->call(argv[0], thisArg, 3, args);
         if (detail::isErrorValue(mapped)) return mapped;
+        PinGuard pinMapped(mapped);
         if (Value* err = typedArrayWriteElement(ctx, rd, i, mapped)) return err;
     }
     return result;
@@ -657,13 +692,21 @@ Value* typedArrayFilter(IContext* ctx, Value* self, size_t argc, Value* argv[]) 
     }
     Value* thisArg = argc > 1 ? argv[1] : ctx->createUndefined();
     std::vector<Value*> kept;
+    std::vector<std::unique_ptr<PinGuard>> keptPins;
     for (size_t i = 0; i < d->length; ++i) {
         Value* v = typedArrayReadElement(ctx, d, i);
         if (detail::isErrorValue(v)) return v;
-        Value* args[3] = {v, ctx->createNumber(static_cast<double>(i)), self};
+        PinGuard pinV(v);
+        Value* k = ctx->createNumber(static_cast<double>(i));
+        if (k == ctx->oomValue()) return k;
+        PinGuard pinK(k);
+        Value* args[3] = {v, k, self};
         Value* selected = ctx->call(argv[0], thisArg, 3, args);
         if (detail::isErrorValue(selected)) return selected;
-        if (detail::toBoolean(selected)) kept.push_back(v);
+        if (detail::toBoolean(selected)) {
+            kept.push_back(v);
+            keptPins.push_back(std::make_unique<PinGuard>(v));
+        }
     }
     Value* result = nullptr;
     TypedArrayData* rd = nullptr;
@@ -671,6 +714,7 @@ Value* typedArrayFilter(IContext* ctx, Value* self, size_t argc, Value* argv[]) 
             typedArraySpeciesCreate(ctx, self, d->kind, kept.size(), result, rd)) {
         return err;
     }
+    PinGuard pinResult(result);
     for (size_t i = 0; i < kept.size(); ++i) {
         if (Value* err = typedArrayWriteElement(ctx, rd, i, kept[i])) return err;
     }
@@ -697,14 +741,19 @@ Value* typedArrayReduce(IContext* ctx, Value* self, size_t argc, Value* argv[],
         if (detail::isErrorValue(accumulator)) return accumulator;
         index = 1;
     }
+    PinGuard pinAcc(accumulator);
     if (!reverse) {
         for (size_t i = index; i < d->length; ++i) {
             Value* v = typedArrayReadElement(ctx, d, i);
             if (detail::isErrorValue(v)) return v;
-            Value* args[4] = {accumulator, v, ctx->createNumber(static_cast<double>(i)),
-                              self};
+            PinGuard pinV(v);
+            Value* k = ctx->createNumber(static_cast<double>(i));
+            if (k == ctx->oomValue()) return k;
+            PinGuard pinK(k);
+            Value* args[4] = {accumulator, v, k, self};
             accumulator = ctx->call(argv[0], ctx->createUndefined(), 4, args);
             if (detail::isErrorValue(accumulator)) return accumulator;
+            pinAcc.reset(accumulator);
         }
     } else {
         size_t start = d->length;
@@ -715,15 +764,20 @@ Value* typedArrayReduce(IContext* ctx, Value* self, size_t argc, Value* argv[],
             }
             accumulator = typedArrayReadElement(ctx, d, d->length - 1);
             if (detail::isErrorValue(accumulator)) return accumulator;
+            pinAcc.reset(accumulator);
             start = d->length - 1;
         }
         for (size_t i = start; i-- > 0;) {
             Value* v = typedArrayReadElement(ctx, d, i);
             if (detail::isErrorValue(v)) return v;
-            Value* args[4] = {accumulator, v, ctx->createNumber(static_cast<double>(i)),
-                              self};
+            PinGuard pinV(v);
+            Value* k = ctx->createNumber(static_cast<double>(i));
+            if (k == ctx->oomValue()) return k;
+            PinGuard pinK(k);
+            Value* args[4] = {accumulator, v, k, self};
             accumulator = ctx->call(argv[0], ctx->createUndefined(), 4, args);
             if (detail::isErrorValue(accumulator)) return accumulator;
+            pinAcc.reset(accumulator);
         }
     }
     return accumulator;
@@ -748,7 +802,11 @@ Value* typedArraySome(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
     for (size_t i = 0; i < d->length; ++i) {
         Value* v = typedArrayReadElement(ctx, d, i);
         if (detail::isErrorValue(v)) return v;
-        Value* args[3] = {v, ctx->createNumber(static_cast<double>(i)), self};
+        PinGuard pinV(v);
+        Value* k = ctx->createNumber(static_cast<double>(i));
+        if (k == ctx->oomValue()) return k;
+        PinGuard pinK(k);
+        Value* args[3] = {v, k, self};
         Value* r = ctx->call(argv[0], thisArg, 3, args);
         if (detail::isErrorValue(r)) return r;
         if (detail::toBoolean(r)) return ctx->createBoolean(true);
@@ -766,7 +824,11 @@ Value* typedArrayEvery(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
     for (size_t i = 0; i < d->length; ++i) {
         Value* v = typedArrayReadElement(ctx, d, i);
         if (detail::isErrorValue(v)) return v;
-        Value* args[3] = {v, ctx->createNumber(static_cast<double>(i)), self};
+        PinGuard pinV(v);
+        Value* k = ctx->createNumber(static_cast<double>(i));
+        if (k == ctx->oomValue()) return k;
+        PinGuard pinK(k);
+        Value* args[3] = {v, k, self};
         Value* r = ctx->call(argv[0], thisArg, 3, args);
         if (detail::isErrorValue(r)) return r;
         if (!detail::toBoolean(r)) return ctx->createBoolean(false);
@@ -786,7 +848,11 @@ Value* typedArrayFind(IContext* ctx, Value* self, size_t argc, Value* argv[],
         const size_t i = reverse ? d->length - 1 - n : n;
         Value* v = typedArrayReadElement(ctx, d, i);
         if (detail::isErrorValue(v)) return v;
-        Value* args[3] = {v, ctx->createNumber(static_cast<double>(i)), self};
+        PinGuard pinV(v);
+        Value* k = ctx->createNumber(static_cast<double>(i));
+        if (k == ctx->oomValue()) return k;
+        PinGuard pinK(k);
+        Value* args[3] = {v, k, self};
         Value* r = ctx->call(argv[0], thisArg, 3, args);
         if (detail::isErrorValue(r)) return r;
         if (detail::toBoolean(r)) {
@@ -860,10 +926,13 @@ Value* typedArrayCopyWithin(IContext* ctx, Value* self, size_t argc,
     // 先读出再写回，避免重叠区域互相覆盖。
     std::vector<Value*> temp;
     temp.reserve(count);
+    std::vector<std::unique_ptr<PinGuard>> tempPins;
+    tempPins.reserve(count);
     for (size_t i = 0; i < count; ++i) {
         Value* v = typedArrayReadElement(ctx, d, from + i);
         if (detail::isErrorValue(v)) return v;
         temp.push_back(v);
+        tempPins.push_back(std::make_unique<PinGuard>(v));
     }
     for (size_t i = 0; i < count; ++i) {
         if (Value* err = typedArrayWriteElement(ctx, d, to + i, temp[i])) return err;
@@ -903,15 +972,18 @@ Value* typedArrayToLocaleString(IContext* ctx, Value* self, size_t /*argc*/,
         if (i > 0) out += ",";
         Value* v = typedArrayReadElement(ctx, d, i);
         if (detail::isErrorValue(v)) return v;
+        PinGuard pinV(v);
         TypeKind vk = v->type()->kind();
         if (vk == TypeKind::Undefined || vk == TypeKind::Null) continue;
         Value* method = ctx->getProperty(v, "toLocaleString");
         if (detail::isErrorValue(method)) return method;
+        PinGuard pinMethod(method);
         if (!detail::isCallable(method)) {
             return detail::typeError(ctx, "toLocaleString is not a function");
         }
         Value* r = ctx->call(method, v, 0, nullptr);
         if (detail::isErrorValue(r)) return r;
+        PinGuard pinR(r);
         Value* s = detail::toStringValue(ctx, r);
         if (detail::isErrorValue(s)) return s;
         out += static_cast<StringData*>(s->data())->value;
@@ -927,8 +999,10 @@ Value* typedArrayReverse(IContext* ctx, Value* self, size_t argc, Value* argv[])
     for (size_t i = 0, j = d->length; i + 1 < j; ++i, --j) {
         Value* a = typedArrayReadElement(ctx, d, i);
         if (detail::isErrorValue(a)) return a;
+        PinGuard pinA(a);
         Value* b = typedArrayReadElement(ctx, d, j - 1);
         if (detail::isErrorValue(b)) return b;
+        PinGuard pinB(b);
         if (Value* err = typedArrayWriteElement(ctx, d, i, b)) return err;
         if (Value* err = typedArrayWriteElement(ctx, d, j - 1, a)) return err;
     }
@@ -947,10 +1021,13 @@ Value* typedArraySort(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
 
     std::vector<Value*> items;
     items.reserve(d->length);
+    std::vector<std::unique_ptr<PinGuard>> itemPins;
+    itemPins.reserve(d->length);
     for (size_t i = 0; i < d->length; ++i) {
         Value* v = typedArrayReadElement(ctx, d, i);
         if (detail::isErrorValue(v)) return v;
         items.push_back(v);
+        itemPins.push_back(std::make_unique<PinGuard>(v));
     }
 
     Value* sortErr = nullptr;
@@ -1021,10 +1098,17 @@ Value* typedArrayFromItems(IContext* ctx, Value* self,
     if (self == nullptr || !detail::isConstructor(self)) {
         return detail::typeError(ctx, "this is not a constructor");
     }
+    std::vector<std::unique_ptr<PinGuard>> itemPins;
+    itemPins.reserve(items.size());
+    for (Value* item : items) {
+        itemPins.push_back(std::make_unique<PinGuard>(item));
+    }
     Value* lenValue = ctx->createNumber(static_cast<double>(items.size()));
     if (lenValue == ctx->oomValue()) return lenValue;
+    PinGuard pinLen(lenValue);
     Value* target = ctx->construct(self, 1, &lenValue);
     if (detail::isErrorValue(target)) return target;
+    PinGuard pinTarget(target);
     TypedArrayData* td = asTypedArray(target);
     if (td == nullptr) {
         return detail::typeError(ctx, "constructor did not return a TypedArray");
@@ -1039,9 +1123,15 @@ Value* typedArrayFromItems(IContext* ctx, Value* self,
     for (size_t i = 0; i < items.size(); ++i) {
         Value* value = items[i];
         if (mapfn != nullptr) {
-            Value* args[2] = {value, ctx->createNumber(static_cast<double>(i))};
+            Value* k = ctx->createNumber(static_cast<double>(i));
+            if (k == ctx->oomValue()) return k;
+            PinGuard pinK(k);
+            Value* args[2] = {value, k};
             value = ctx->call(mapfn, thisArg, 2, args);
             if (detail::isErrorValue(value)) return value;
+            PinGuard pinValue(value);
+            if (Value* err = typedArrayWriteElement(ctx, td, i, value)) return err;
+            continue;
         }
         if (Value* err = typedArrayWriteElement(ctx, td, i, value)) return err;
     }

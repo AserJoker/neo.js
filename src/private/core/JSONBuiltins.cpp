@@ -30,6 +30,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -365,7 +366,10 @@ Value* internalizeJsonProperty(IContext* ctx, Value* holder, Value* key, Value* 
             }
         } else {
             std::vector<Value*> keys;
-            if (Value* err = ownPropertyKeys(ctx, value, true, false, keys)) return err;
+            std::vector<std::unique_ptr<PinGuard>> keyPins;
+            if (Value* err = ownPropertyKeys(ctx, value, true, false, keys, &keyPins)) {
+                return err;
+            }
             for (Value* childKey : keys) {
                 Value* newElement =
                     internalizeJsonProperty(ctx, value, childKey, reviver);
@@ -673,7 +677,9 @@ private:
             keys = propertyList_;
         } else {
             std::vector<Value*> ownKeys;
-            if (Value* err = ownPropertyKeys(ctx_, value, true, false, ownKeys)) {
+            std::vector<std::unique_ptr<PinGuard>> ownKeyPins;
+            if (Value* err =
+                    ownPropertyKeys(ctx_, value, true, false, ownKeys, &ownKeyPins)) {
                 return err;
             }
             keys.reserve(ownKeys.size());

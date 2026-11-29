@@ -424,6 +424,7 @@ Value* Context::instantiateModule(Module* mod) {
             }
             Value* keys = ownPropertyKeys(dep->exports, true, false);
             if (detail::isErrorValue(keys)) return fail(keys);
+            PinGuard pinKeys(keys);
             auto* elements = static_cast<ArrayData*>(keys->data());
             for (uint32_t i = 0; i < elements->length(); ++i) {
                 Value* key = elements->elementAt(i);

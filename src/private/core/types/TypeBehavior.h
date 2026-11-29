@@ -877,6 +877,8 @@ inline Value* primitiveGetProperty(IContext* ctx, Value* self, Value* key) {
     }
     Value* wrapper = ctx->createPrimitiveWrapper(self);
     if (wrapper->type()->kind() == TypeKind::Exception) return wrapper;
+    // wrapper 匿名：属性查找（字符串索引等）可能分配并触发 GC。
+    PinGuard pinWrapper(wrapper);
     // receiver 保持原始值：严格模式访问器中的 this 不应被 ToObject。
     return ctx->getSuperPropertyFromBase(wrapper, key, self);
 }
@@ -899,6 +901,7 @@ inline Value* primitiveSetProperty(IContext* ctx, Value* self, Value* key,
     // 这样原型链上的 setter / Proxy set trap 仍会被触发（§6.2.5.6）。
     Value* wrapper = ctx->createPrimitiveWrapper(self);
     if (wrapper->type()->kind() == TypeKind::Exception) return wrapper;
+    PinGuard pinWrapper(wrapper);
     // setPropertyWithReceiver 已按严格性处理 [[Set]] 失败（sloppy 返回 RHS，
     // strict 抛 TypeError），成功时返回写入值；这里直接透传。
     return ctx->setSuperPropertyFromBase(wrapper, key, value, self);

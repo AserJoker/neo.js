@@ -46,8 +46,12 @@ namespace {
 // 建一个迭代器结果对象 { value, done }（ES2024 §7.4.1 CreateIterResultObject）。
 // 两个属性均为 writable/enumerable/configurable 的数据属性。
 Value* createIterResult(IContext* ctx, Value* value, bool done) {
+    // value 常是调用方刚创建的匿名值：createObject/defineProperty 会分配，
+    // 进入本函数前必须钉住，否则可能在写入前被回收（P4 分配窗口）。
+    PinGuard pinValue(value);
     Value* result = ctx->createObject();
     if (result == ctx->oomValue()) return result;
+    PinGuard pinResult(result);
     Value* r = ctx->defineProperty(result, "value", value, true, true, true);
     if (detail::isErrorValue(r)) return r;
     r = ctx->defineProperty(result, "done", ctx->createBoolean(done), true, true, true);

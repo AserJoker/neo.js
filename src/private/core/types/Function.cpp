@@ -301,8 +301,10 @@ Value* FunctionType::construct(IContext* ctx, Value* self, size_t argc, Value* a
         // 基类：OrdinaryCreateFromConstructor(newTarget)，字段由 VM 初始化。
         Value* proto = prototypeFromConstructor(ctx, nt);
         if (detail::isErrorValue(proto)) return proto;
+        PinGuard pinProto(proto);
         Value* thisObj = ctx->createObject();
         if (thisObj == ctx->oomValue()) return thisObj;
+        PinGuard pinThis(thisObj);
         Value* r = ctx->setPrototype(thisObj, proto);
         if (r->type()->kind() == TypeKind::Exception) return r;
         Value* res = d->isScript
@@ -322,8 +324,10 @@ Value* FunctionType::construct(IContext* ctx, Value* self, size_t argc, Value* a
     if (d->isScript) {
         Value* proto = prototypeFromConstructor(ctx, nt);
         if (detail::isErrorValue(proto)) return proto;
+        PinGuard pinProto(proto);
         Value* thisObj = ctx->createObject();
         if (thisObj == ctx->oomValue()) return thisObj;
+        PinGuard pinThis(thisObj);
         Value* r = ctx->setPrototype(thisObj, proto);
         if (r->type()->kind() == TypeKind::Exception) return r;
         Value* res = invokeScriptFunction(ctx, self, thisObj, argc, argv, nt);
@@ -348,10 +352,13 @@ Value* FunctionType::construct(IContext* ctx, Value* self, size_t argc, Value* a
         // 非对象原型不显式挂链：新对象保留 createObject 的默认原型（Object.prototype）
         proto = nullptr;
     }
+    // proto 是匿名 Value：createObject 会分配，须钉住后再挂链。
+    PinGuard pinProto(proto);
 
     // 新建 this 对象并挂原型（所有对象负载都可承载私有槽，ADR-047 §5）。
     Value* thisObj = ctx->createObject();
     if (thisObj == ctx->oomValue()) return thisObj;
+    PinGuard pinThis(thisObj);
     if (proto != nullptr) {
         Value* r = ctx->setPrototype(thisObj, proto);
         if (r->type()->kind() == TypeKind::Exception) return r;

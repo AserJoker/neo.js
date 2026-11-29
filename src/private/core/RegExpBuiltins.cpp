@@ -511,6 +511,8 @@ Value* regexpExec(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
     Value* input = argc > 0 ? toStringArg(ctx, argv[0])
                             : ctx->createString("undefined");
     if (isError(input)) return input;
+    // input 匿名：execString 内 setLastIndex/结果数组构建都会分配。
+    PinGuard pinInput(input);
     return execString(ctx, self, *data, toUtf16(*stringData(input)), input);
 }
 
@@ -542,6 +544,8 @@ Value* regexpTest(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
     Value* input = argc > 0 ? toStringArg(ctx, argv[0])
                             : ctx->createString("undefined");
     if (isError(input)) return input;
+    // input 匿名：regExpExecValue 内 getProperty/call 都会分配。
+    PinGuard pinInput(input);
     Value* result = regExpExecValue(ctx, self, *data, input);
     if (isError(result)) return result;
     return ctx->createBoolean(result->type()->kind() != TypeKind::Null);
@@ -676,6 +680,7 @@ Value* regexpSymbolMatch(IContext* ctx, Value* self, size_t argc,
     }
     Value* input = argc > 0 ? toStringArg(ctx, argv[0]) : undefinedOf(ctx);
     if (isError(input)) return input;
+    PinGuard pinInput(input);
     const std::u16string subject = toUtf16(*stringData(input));
 
     if (!data->global) return regExpExecValue(ctx, self, *data, input);
@@ -725,6 +730,7 @@ Value* regexpSymbolSearch(IContext* ctx, Value* self, size_t argc,
     }
     Value* input = argc > 0 ? toStringArg(ctx, argv[0]) : undefinedOf(ctx);
     if (isError(input)) return input;
+    PinGuard pinInput(input);
 
     // §22.2.6.14：保存 lastIndex，非 0 时置 0，执行后恢复原值。
     Value* previous = ctx->getProperty(self, "lastIndex");
@@ -998,6 +1004,7 @@ Value* regexpSymbolSplit(IContext* ctx, Value* self, size_t argc,
     }
     Value* input = argc > 0 ? toStringArg(ctx, argv[0]) : undefinedOf(ctx);
     if (isError(input)) return input;
+    PinGuard pinInput(input);
     const std::u16string subject = toUtf16(*stringData(input));
 
     std::uint32_t limit = 0xFFFFFFFFu;
@@ -1218,6 +1225,7 @@ Value* regexpSymbolMatchAll(IContext* ctx, Value* self, size_t argc,
 
     Value* input = argc > 0 ? toStringArg(ctx, argv[0]) : undefinedOf(ctx);
     if (isError(input)) return input;
+    PinGuard pinInput(input);
 
     Value* ctor = speciesConstructor(ctx, self);
     if (isError(ctor)) return ctor;

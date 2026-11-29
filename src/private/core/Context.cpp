@@ -95,10 +95,10 @@
 #include <cmath>
 #include <cstdlib>
 #include <limits>
+#include <memory>
 #include <new>
 #include <string>
 #include <thread>
-#include <unordered_map>
 #include <unordered_set>
 
 namespace neo::core {
@@ -383,7 +383,12 @@ void Context::pinBootstrapMembers() {
              &intlSegmentsPrototype_, &intlLocalePrototype_,
              &workerPrototype_, &messagePortPrototype_, &errorPrototype_,
              &promisePrototype_, &promiseCtor_, &regexpPrototype_,
-             &regexpCtor_}) {
+             &regexpCtor_, &typedArrayPrototypes_[0], &typedArrayPrototypes_[1],
+             &typedArrayPrototypes_[2], &typedArrayPrototypes_[3],
+             &typedArrayPrototypes_[4], &typedArrayPrototypes_[5],
+             &typedArrayPrototypes_[6], &typedArrayPrototypes_[7],
+             &typedArrayPrototypes_[8], &typedArrayPrototypes_[9],
+             &typedArrayPrototypes_[10]}) {
         if (*slot == nullptr) continue;
         (*slot)->pinRefInc();
         memberRoots_.push_back(*slot);
@@ -489,25 +494,6 @@ Value* Context::pushWithScope(Value* obj, Scope** outScope, bool checkStrict) {
     return nullptr;
 }
 
-// popScope 提前释放（ADR-065 §3）：仅释放「本作用域是唯一持有者」的 Value。
-// 判据：scopeRef == 本作用域出现次数 && pinRef == 0 && age != 0。
-// age != 0 表示该 Value 至少活过一轮 GC，排除仍在当前求值窗口内的临时值。
-void Context::releaseScopeValues(Scope* scope) {
-    const std::vector<Value*>& values = scope->values();
-    if (values.empty()) return;
-    std::unordered_map<Value*, size_t> local;
-    local.reserve(values.size());
-    for (Value* v : values) ++local[v];
-    for (const auto& entry : local) {
-        Value* v = entry.first;
-        if (v == nullptr || v->dead()) continue;
-        if (v->scopeRef() != entry.second) continue;  // 其他作用域仍持有
-        if (v->pinRef() != 0) continue;               // 手工钉住
-        if (v->markEpoch() == 0) continue;            // 创建窗口内，保守跳过
-        gc_->releaseValue(v);
-    }
-}
-
 void Context::popScope() {
     // root/global 不可 pop（模块根与全局是持久作用域）
     if (current_ == root_ || current_ == global_) return;
@@ -524,8 +510,10 @@ void Context::popScope() {
         top->detachFromParentTree();
         return;
     }
-    // 先确定性释放唯一持有的 Value（ADR-065），再销毁作用域。
-    releaseScopeValues(top);
+    // 注意：ADR-065 §3 的 popScope 确定性释放暂不启用。其判据只统计
+    // Scope::values_ 的持有次数，无法感知 data 边（数组元素等仍存在直接
+    // 保存同一 Value* 的路径），会在 scopeRef==1 时误杀仍被对象图引用的值。
+    // 待 §4 跨域复制清单全部对齐后再恢复。当前由 GC 统一回收。
     // 销毁弹出的 scope：虚析构 + 递归释放子树 + 从父摘除自己
     top->destroySelf();
 }
@@ -2244,9 +2232,13 @@ void Context::setFunctionParamNames(Value* fn,
 void Context::setFunctionName(Value* fn, std::string_view name) {
     // 仅对 Function 类型有效（setname 字节码），其他类型忽略
     if (fn->type()->kind() != TypeKind::Function) return;
+    // fn 常是刚创建、尚未被任何根持有的匿名函数：createString/defineProperty
+    // 都会分配，须先钉住（P4 分配窗口）。
+    PinGuard pinFn(fn);
     // 函数名是 "name" 属性（writable=false），用 defineProperty 直接覆盖描述符值
     Value* nameValue = createString(name);
     if (nameValue == oomValue_) return;
+    PinGuard pinName(nameValue);
     defineProperty(fn, "name", nameValue, false, false, true);
 }
 
@@ -2266,6 +2258,7 @@ void Context::setFunctionNameBinding(Value* fn, std::string_view name) {
 
 void Context::setFunctionNameIfAbsent(Value* fn, std::string_view name) {
     if (fn->type()->kind() != TypeKind::Function) return;
+    PinGuard pinFn(fn);
     Value* key = createString("name");
     if (key == oomValue_) return;
     PropertyKey pk;
@@ -2609,7 +2602,8 @@ Value* freezeObject(IContext* ctx, Value* obj) {
     Value* prev = obj->type()->preventExtensions(ctx, obj);
     if (detail::isErrorValue(prev)) return prev;
     std::vector<Value*> keys;
-    if (Value* err = obj->type()->ownKeys(ctx, obj, keys)) return err;
+    std::vector<std::unique_ptr<PinGuard>> keyPins;
+    if (Value* err = obj->type()->ownKeys(ctx, obj, keys, &keyPins)) return err;
     for (Value* key : keys) {
         PropertyKey pk;
         if (Value* err = toPropertyKey(ctx, key, pk)) return err;
@@ -2696,7 +2690,8 @@ Value* Context::copyDataProperties(Value* target, Value* source,
     if (detail::isErrorValue(from)) return from;
 
     std::vector<Value*> keys;
-    if (Value* err = from->type()->ownKeys(this, from, keys)) return err;
+    std::vector<std::unique_ptr<PinGuard>> keyPins;
+    if (Value* err = from->type()->ownKeys(this, from, keys, &keyPins)) return err;
     for (Value* key : keys) {
         bool skip = false;
         for (Value* excludedKey : excluded) {
@@ -3432,8 +3427,9 @@ Value* Context::setPrototype(Value* obj, Value* proto) {
 
 Value* Context::ownPropertyKeys(Value* obj, bool enumerableOnly, bool includeSymbols) {
     std::vector<Value*> keys;
+    std::vector<std::unique_ptr<PinGuard>> keyPins;
     if (Value* err = neo::core::ownPropertyKeys(this, obj, enumerableOnly, includeSymbols,
-                                               keys)) {
+                                               keys, &keyPins)) {
         return err;
     }
     Value* arr = createArray();
@@ -3459,17 +3455,23 @@ Value* Context::forInKeys(Value* obj) {
         target = createPrimitiveWrapper(obj);
         if (target == oomValue_) return target;
     }
+    PinGuard pinTarget(target);
 
     // 扁平条目 [owner, key, owner, key, ...]：保留 owner 以便处理时重新
     // 查询描述符（删除/非 enumerable 的键必须跳过）。
+    // entries 中的 Value 只被 C++ 向量引用，后续 ownPropertyKeys/createArray
+    // 等分配可能触发 GC，必须逐个 pin 住，否则会被回收后复用成别的类型。
     std::vector<Value*> entries;
+    std::vector<std::unique_ptr<PinGuard>> entryPins;
+    // ownPropertyKeys 返回的键是匿名 Value，须在整轮枚举期间保活。
+    std::vector<std::unique_ptr<PinGuard>> keyPins;
     std::unordered_set<std::string> seen;
     Value* current = target;
     while (current != nullptr &&
            detail::isObjectKind(current->type()->kind())) {
         std::vector<Value*> own;
         if (Value* err = neo::core::ownPropertyKeys(this, current, false, false,
-                                                    own)) {
+                                                    own, &keyPins)) {
             return err;
         }
         for (Value* key : own) {
@@ -3479,7 +3481,9 @@ Value* Context::forInKeys(Value* obj) {
             // 遮蔽判定不看 enumerable：前层处理过的名字不再从原型产出。
             if (!seen.insert(name).second) continue;
             entries.push_back(current);
+            entryPins.push_back(std::make_unique<PinGuard>(current));
             entries.push_back(key);
+            entryPins.push_back(std::make_unique<PinGuard>(key));
         }
         Value* proto = getPrototype(current);
         if (detail::isErrorValue(proto)) return proto;
@@ -3488,6 +3492,7 @@ Value* Context::forInKeys(Value* obj) {
 
     Value* arr = createArray();
     if (arr == oomValue_) return arr;
+    PinGuard pinArr(arr);
     auto* data = static_cast<ArrayData*>(arr->data());
     for (size_t i = 0; i < entries.size(); ++i) {
         data->setElement(static_cast<uint32_t>(i), entries[i]);

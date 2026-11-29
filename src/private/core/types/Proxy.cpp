@@ -14,6 +14,7 @@
 #include "core/types/String.h"
 #include "core/types/TypeBehavior.h"
 
+#include <memory>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -333,17 +334,19 @@ Value* ProxyType::getOwnProperty(IContext* ctx, Value* self, const PropertyKey& 
     return nullptr;
 }
 
-Value* ProxyType::ownKeys(IContext* ctx, Value* self, std::vector<Value*>& out) const {
+Value* ProxyType::ownKeys(IContext* ctx, Value* self, std::vector<Value*>& out,
+                          std::vector<std::unique_ptr<PinGuard>>* pins) const {
     auto* d = static_cast<ProxyData*>(self->data());
     bool present = false;
     Value* err = nullptr;
     Value* trap = lookupTrap(ctx, d, "ownKeys", present, err);
     if (err != nullptr) return err;
-    if (!present) return d->target->type()->ownKeys(ctx, d->target, out);
+    if (!present) return d->target->type()->ownKeys(ctx, d->target, out, pins);
 
     Value* argv[1] = {d->target};
     Value* r = ctx->call(trap, d->handler, 1, argv);
     if (detail::isErrorValue(r)) return r;
+    PinGuard pinResult(r);
     if (!detail::isObjectKind(r->type()->kind())) {
         return detail::typeError(ctx, "proxy ownKeys trap returned non-object");
     }
@@ -368,11 +371,15 @@ Value* ProxyType::ownKeys(IContext* ctx, Value* self, std::vector<Value*>& out) 
             return detail::typeError(ctx, "proxy ownKeys trap returned non-property-key");
         }
         out.push_back(k);
+        if (pins != nullptr) pins->push_back(std::make_unique<PinGuard>(k));
     }
 
     // —— 不变量（ES2024 §10.5.11）——
     std::vector<Value*> targetKeys;
-    if (Value* e = d->target->type()->ownKeys(ctx, d->target, targetKeys)) return e;
+    std::vector<std::unique_ptr<PinGuard>> targetKeyPins;
+    if (Value* e = d->target->type()->ownKeys(ctx, d->target, targetKeys, &targetKeyPins)) {
+        return e;
+    }
     Value* ext = targetExtensible(ctx, d->target);
     if (detail::isErrorValue(ext)) return ext;
     bool targetExtensibleFlag = detail::toBoolean(ext);

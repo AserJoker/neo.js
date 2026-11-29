@@ -14,6 +14,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -23,6 +24,7 @@ namespace neo::core {
 // 前向声明
 class IContext;
 class Value;
+class PinGuard;
 
 // 属性描述符（ADR-018 §2 / ES2024 §6.2.6）。
 // 数据属性：value + writable；访问器属性：getter/setter（任一非空即访问器）。
@@ -237,8 +239,11 @@ public:
                                   bool& exists, Property& out) const;
     // ownKeys（§10.1.11）：按规范顺序返回全部自有键（含 symbol）。
     // 成功返回 nullptr 并写入 out；trap 抛错返回 Exception/Fatal。
+    // 键是匿名 Value，后续任何分配都可能触发 GC；调用方若需在 out 返回后
+    // 继续持有这些键，须提供 pins 容器，由实现逐个钉住（P4 分配窗口）。
     virtual Value* ownKeys(IContext* ctx, Value* self,
-                           std::vector<Value*>& out) const;
+                           std::vector<Value*>& out,
+                           std::vector<std::unique_ptr<PinGuard>>* pins = nullptr) const;
 
     // getWithReceiver（§10.1.8）：[[Get]]，receiver 作为访问器 this。
     // 原型链上的 Proxy 必须经此触发 get trap（不能只查 getOwnProperty）。

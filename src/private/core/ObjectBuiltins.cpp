@@ -25,6 +25,7 @@
 #include "core/types/TypeBehavior.h"
 
 #include <cmath>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -494,7 +495,10 @@ Value* objectKeys(IContext* ctx, Value* /*self*/, size_t /*argc*/, Value* argv[]
     Value* target = toObjectOrThrow(ctx, argv[0]);
     if (detail::isErrorValue(target)) return target;
     std::vector<Value*> keys;
-    if (Value* err = neo::core::ownPropertyKeys(ctx, target, true, false, keys)) return err;
+    std::vector<std::unique_ptr<PinGuard>> keyPins;
+    if (Value* err = neo::core::ownPropertyKeys(ctx, target, true, false, keys, &keyPins)) {
+        return err;
+    }
     return keysToArray(ctx, keys);
 }
 
@@ -503,7 +507,10 @@ Value* objectValues(IContext* ctx, Value* /*self*/, size_t /*argc*/, Value* argv
     Value* target = toObjectOrThrow(ctx, argv[0]);
     if (detail::isErrorValue(target)) return target;
     std::vector<Value*> keys;
-    if (Value* err = neo::core::ownPropertyKeys(ctx, target, false, false, keys)) return err;
+    std::vector<std::unique_ptr<PinGuard>> keyPins;
+    if (Value* err = neo::core::ownPropertyKeys(ctx, target, false, false, keys, &keyPins)) {
+        return err;
+    }
     Value* arr = ctx->createArray();
     if (arr == ctx->oomValue()) return arr;
     auto* d = static_cast<ArrayData*>(arr->data());
@@ -530,7 +537,10 @@ Value* objectEntries(IContext* ctx, Value* /*self*/, size_t /*argc*/, Value* arg
     Value* target = toObjectOrThrow(ctx, argv[0]);
     if (detail::isErrorValue(target)) return target;
     std::vector<Value*> keys;
-    if (Value* err = neo::core::ownPropertyKeys(ctx, target, false, false, keys)) return err;
+    std::vector<std::unique_ptr<PinGuard>> keyPins;
+    if (Value* err = neo::core::ownPropertyKeys(ctx, target, false, false, keys, &keyPins)) {
+        return err;
+    }
     Value* arr = ctx->createArray();
     if (arr == ctx->oomValue()) return arr;
     auto* d = static_cast<ArrayData*>(arr->data());
@@ -568,7 +578,10 @@ Value* objectAssign(IContext* ctx, Value* /*self*/, size_t argc, Value* argv[]) 
         Value* from = toObjectOrThrow(ctx, src);
         if (detail::isErrorValue(from)) return from;
         std::vector<Value*> keys;
-        if (Value* err = neo::core::ownPropertyKeys(ctx, from, true, true, keys)) return err;
+        std::vector<std::unique_ptr<PinGuard>> keyPins;
+        if (Value* err = neo::core::ownPropertyKeys(ctx, from, true, true, keys, &keyPins)) {
+            return err;
+        }
         for (Value* key : keys) {
             Value* v = ctx->getProperty(from, key);
             if (detail::isErrorValue(v)) return v;
@@ -586,7 +599,10 @@ Value* definePropertiesFromObject(IContext* ctx, Value* target, Value* props) {
     if (detail::isErrorValue(from)) return from;
     // §20.1.2.3.1 step 5.b：只处理 [[Enumerable]] 为 true 的自有键。
     std::vector<Value*> keys;
-    if (Value* err = neo::core::ownPropertyKeys(ctx, from, true, true, keys)) return err;
+    std::vector<std::unique_ptr<PinGuard>> keyPins;
+    if (Value* err = neo::core::ownPropertyKeys(ctx, from, true, true, keys, &keyPins)) {
+        return err;
+    }
 
     struct Pending {
         PropertyKey key;
@@ -691,6 +707,8 @@ Value* objectDefineProperty(IContext* ctx, Value* /*self*/, size_t /*argc*/, Val
     Value* target = argv[0];
     PropertyKey key;
     if (Value* err = toPropertyKey(ctx, argv[1], key)) return err;
+    // key.value 可能是匿名键：读取描述符字段会分配，须钉住到定义完成。
+    PinGuard pinKey(key.value);
     Value* desc = argv[2];
     if (!detail::isObjectKind(desc->type()->kind())) {
         return detail::typeError(ctx, "Property description must be an object");
@@ -723,11 +741,17 @@ Value* objectGetOwnPropertyDescriptors(IContext* ctx, Value* /*self*/, size_t /*
                                        Value* argv[]) {
     Value* target = toObjectOrThrow(ctx, argv[0]);
     if (detail::isErrorValue(target)) return target;
+    PinGuard pinTarget(target);
     std::vector<Value*> keys;
-    if (Value* err = neo::core::ownPropertyKeys(ctx, target, false, true, keys)) return err;
+    // keys 是匿名 Value：循环内 toPropertyKey/描述符构建都会分配，须全程保活。
+    std::vector<std::unique_ptr<PinGuard>> keyPins;
+    if (Value* err = neo::core::ownPropertyKeys(ctx, target, false, true, keys, &keyPins)) {
+        return err;
+    }
 
     Value* result = ctx->createObject();
     if (result == ctx->oomValue()) return result;
+    PinGuard pinResult(result);
     for (Value* key : keys) {
         PropertyKey pk;
         if (Value* err = toPropertyKey(ctx, key, pk)) return err;
@@ -739,6 +763,7 @@ Value* objectGetOwnPropertyDescriptors(IContext* ctx, Value* /*self*/, size_t /*
         if (!exists) continue;
         Value* desc = propertyDescriptorToValue(ctx, prop);
         if (detail::isErrorValue(desc)) return desc;
+        PinGuard pinDesc(desc);
         Value* r = ctx->defineProperty(result, key, desc, true, true, true);
         if (detail::isErrorValue(r)) return r;
     }
@@ -773,7 +798,10 @@ Value* setIntegrityLevel(IContext* ctx, Value* target, bool frozen) {
     if (!detail::toBoolean(prev)) return ctx->createBoolean(false);
 
     std::vector<Value*> keys;
-    if (Value* err = neo::core::ownPropertyKeys(ctx, target, false, true, keys)) return err;
+    std::vector<std::unique_ptr<PinGuard>> keyPins;
+    if (Value* err = neo::core::ownPropertyKeys(ctx, target, false, true, keys, &keyPins)) {
+        return err;
+    }
     for (Value* key : keys) {
         PropertyKey pk;
         if (Value* err = toPropertyKey(ctx, key, pk)) return err;
@@ -806,7 +834,10 @@ Value* testIntegrityLevel(IContext* ctx, Value* target, bool frozen) {
     if (detail::toBoolean(ext)) return ctx->createBoolean(false);
 
     std::vector<Value*> keys;
-    if (Value* err = neo::core::ownPropertyKeys(ctx, target, false, true, keys)) return err;
+    std::vector<std::unique_ptr<PinGuard>> keyPins;
+    if (Value* err = neo::core::ownPropertyKeys(ctx, target, false, true, keys, &keyPins)) {
+        return err;
+    }
     for (Value* key : keys) {
         PropertyKey pk;
         if (Value* err = toPropertyKey(ctx, key, pk)) return err;
@@ -864,7 +895,10 @@ Value* objectGetOwnPropertyNames(IContext* ctx, Value* /*self*/, size_t /*argc*/
     Value* target = toObjectOrThrow(ctx, argv[0]);
     if (detail::isErrorValue(target)) return target;
     std::vector<Value*> keys;
-    if (Value* err = neo::core::ownPropertyKeys(ctx, target, false, false, keys)) return err;
+    std::vector<std::unique_ptr<PinGuard>> keyPins;
+    if (Value* err = neo::core::ownPropertyKeys(ctx, target, false, false, keys, &keyPins)) {
+        return err;
+    }
     return keysToArray(ctx, keys);
 }
 
@@ -895,7 +929,10 @@ Value* objectGetOwnPropertySymbols(IContext* ctx, Value* /*self*/, size_t /*argc
     Value* target = toObjectOrThrow(ctx, argv[0]);
     if (detail::isErrorValue(target)) return target;
     std::vector<Value*> keys;
-    if (Value* err = neo::core::ownPropertyKeys(ctx, target, false, true, keys)) return err;
+    std::vector<std::unique_ptr<PinGuard>> keyPins;
+    if (Value* err = neo::core::ownPropertyKeys(ctx, target, false, true, keys, &keyPins)) {
+        return err;
+    }
     std::vector<Value*> symbols;
     for (Value* key : keys) {
         if (key->type()->kind() == TypeKind::Symbol) symbols.push_back(key);

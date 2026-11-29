@@ -338,9 +338,6 @@ public:
                          bool checkStrict = true) override;
     void popScope() override;
 
-    // popScope 的确定性释放（ADR-065 §3）：释放本作用域唯一持有的 Value。
-    void releaseScopeValues(Scope* scope);
-
     // 调用栈（ADR-037）：纯展示信息，不参与变量解析
     void pushFrame(const SourcePosition& callSite, std::string_view fnName) override;
     void popFrame() override {
