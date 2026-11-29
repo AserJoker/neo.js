@@ -201,11 +201,20 @@ Value* sharedArrayBufferConstruct(IContext* ctx, Value* /*self*/, size_t argc,
     if (Value* err = toIndex(ctx, argOrUndefined(ctx, argc, argv, 0), length)) {
         return err;
     }
+    // §25.2.2：OrdinaryCreateFromConstructor 先于数据块分配；子类化时
+    // newTarget.prototype 的 getter 必须先求值（其异常先于分配失败传播）。
+    Value* nt = ctx->newTarget();
+    Value* ctor = ctx->global()->lookup("SharedArrayBuffer");
+    if (nt != nullptr && ctor != nullptr && nt->data() != ctor->data()) {
+        Value* proto = ctx->getProperty(nt, "prototype");
+        if (detail::isErrorValue(proto)) return proto;
+    }
     std::shared_ptr<SharedBufferBlock> block;
     try {
         block = SharedBufferBlock::create(length);
     } catch (...) {
-        return ctx->oomValue();
+        // CreateSharedByteDataBlock 无法创建数据块 → RangeError（§6.2.7.2）。
+        return detail::rangeError(ctx, "SharedArrayBuffer allocation failed");
     }
     return ctx->createSharedArrayBuffer(std::move(block));
 }

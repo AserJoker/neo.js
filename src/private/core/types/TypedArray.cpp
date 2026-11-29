@@ -247,6 +247,9 @@ Value* typedArrayWriteElement(IContext* ctx, TypedArrayData* d, size_t index,
     if (buffer == nullptr || buffer->detached || index >= d->length) return nullptr;
     uint64_t raw = 0;
     if (Value* err = typedArrayValueToRaw(ctx, d->kind, value, raw)) return err;
+    // ToNumber/ToBigInt 可触发用户 valueOf 分离底层缓冲区；分离后写入
+    // 成为 no-op（§9.4.5.11 步骤 6-7 的 IsDetachedBuffer 检查）。
+    if (buffer->detached) return nullptr;
     const size_t size = typedArrayElementSize(d->kind);
     const size_t pos = d->byteOffset + index * size;
     writeRaw(buffer->data(), pos, size, raw);

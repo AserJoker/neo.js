@@ -29,9 +29,11 @@
 #include "core/Scope.h"
 #include "core/Value.h"
 #include "core/types/Array.h"
+#include "core/types/ArrayBuffer.h"
 #include "core/types/Iterator.h"
 #include "core/types/Number.h"
 #include "core/types/String.h"
+#include "core/types/TypedArray.h"
 #include "core/types/TypeBehavior.h"
 
 #include "unicode/Utf8.h"
@@ -87,6 +89,14 @@ Value* arrayIteratorNext(IContext* ctx, Value* self, size_t /*argc*/, Value* /*a
     Value* target = d->iteratedObject;
     if (target == nullptr) {
         return createIterResult(ctx, ctx->createUndefined(), true);
+    }
+    // §23.1.5.2.1 步骤 8：TypedArray 底层缓冲区已分离 → TypeError。
+    if (target->type()->kind() == TypeKind::TypedArray) {
+        auto* td = static_cast<TypedArrayData*>(target->data());
+        ArrayBufferData* buffer = asArrayBuffer(td->buffer);
+        if (buffer == nullptr || buffer->detached) {
+            return detail::typeError(ctx, "TypedArray buffer is detached");
+        }
     }
     uint32_t len = 0;
     if (Value* err = detail::lengthOf(ctx, target, len)) return err;

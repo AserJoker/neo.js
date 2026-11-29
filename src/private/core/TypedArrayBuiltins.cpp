@@ -74,6 +74,21 @@ Value* toIndex(IContext* ctx, Value* v, size_t& out) {
     return nullptr;
 }
 
+// ToLength（§7.1.20）：截断后夹到 [0, 2^53-1]，返回 double。
+// 与 toIndex 不同，2^53 会夹到 2^53-1 而不是抛错——是否 RangeError 由后续
+// 分配上限判定（TypedArray 构造须先分配再逐元素读取）。
+Value* toLengthDouble(IContext* ctx, Value* v, double& out) {
+    Value* nv = detail::toNumberValue(ctx, v);
+    if (detail::isErrorValue(nv)) return nv;
+    const double n = static_cast<NumberData*>(nv->data())->value;
+    if (std::isnan(n) || n <= 0.0) {
+        out = 0.0;
+    } else {
+        out = std::min(std::trunc(n), kMaxLength);
+    }
+    return nullptr;
+}
+
 // ToIntegerOrInfinity（§7.1.5）：NaN → 0，其余截断。
 Value* toIntegerOrInfinity(IContext* ctx, Value* v, double& out) {
     Value* nv = detail::toNumberValue(ctx, v);
@@ -121,11 +136,25 @@ const char* kindName(TypedArrayKind kind) {
 
 Value* makeTypedArray(IContext* ctx, TypedArrayKind kind, size_t length) {
     const size_t elemSize = typedArrayElementSize(kind);
+    // AllocateTypedArrayBuffer 步骤 3：len × elementSize 超出 2^53-1 → RangeError。
+    if (static_cast<double>(length) > kMaxLength / static_cast<double>(elemSize) ||
+        length > SIZE_MAX / elemSize) {
+        return detail::rangeError(ctx, "Invalid typed array length");
+    }
     Value* buffer = ctx->createArrayBuffer(length * elemSize);
+    // 分配失败（CreateByteDataBlock 无法创建数据块）按规范抛 RangeError，
+    // 而不是把 OOM 当作致命错误向上传播。
+    if (buffer == ctx->oomValue()) {
+        return detail::rangeError(ctx, "Typed array allocation failed");
+    }
     if (detail::isErrorValue(buffer)) return buffer;
     // buffer 只被 C++ 局部引用；createTypedArray 分配时可能触发 GC。
     PinGuard pinBuffer(buffer);
-    return ctx->createTypedArray(buffer, 0, length, kind);
+    Value* result = ctx->createTypedArray(buffer, 0, length, kind);
+    if (result == ctx->oomValue()) {
+        return detail::rangeError(ctx, "Typed array allocation failed");
+    }
+    return result;
 }
 
 // 收集可迭代对象 / 类数组对象的元素（§7.4.2 / §23.1.3.30）。
@@ -142,9 +171,13 @@ Value* collectElements(IContext* ctx, Value* src, std::vector<Value*>& out) {
     }
     uint32_t len = 0;
     if (Value* err = detail::lengthOf(ctx, src, len)) return err;
-    out.reserve(len);
+    // 超大 length 的预分配可能直接 bad_alloc；按分配失败语义抛 RangeError。
+    try {
+        out.reserve(len);
+    } catch (...) {
+        return detail::rangeError(ctx, "Typed array allocation failed");
+    }
     std::vector<std::unique_ptr<PinGuard>> pins;
-    pins.reserve(len);
     for (uint32_t i = 0; i < len; ++i) {
         Value* v = ctx->getProperty(src, ctx->createString(std::to_string(i)));
         if (detail::isErrorValue(v)) return v;
@@ -300,9 +333,39 @@ Value* typedArrayConstruct(IContext* ctx, TypedArrayKind kind, size_t argc,
             }
             return fromElements(ctx, kind, items);
         }
-        std::vector<Value*> items;
-        if (Value* err = collectElements(ctx, first, items)) return err;
-        return fromElements(ctx, kind, items);
+        // 非 TypedArray 对象：先取 @@iterator 决定路径（§23.2.4.4）。
+        Value* iterFn = ctx->getProperty(
+            first, ctx->getWellKnownSymbol(WellKnownSymbol::Iterator));
+        if (detail::isErrorValue(iterFn)) return iterFn;
+        if (detail::isCallable(iterFn)) {
+            std::vector<Value*> items;
+            if (Value* err = detail::iterableToList(ctx, first, items)) return err;
+            return fromElements(ctx, kind, items);
+        }
+        // 类数组：LengthOfArrayLike 只读一次；先分配（可能 RangeError），
+        // 再逐元素 Get/Set（§23.2.4.4 步骤 5-7）。先分配可避免对超大
+        // length 预收集元素造成 OOM。
+        Value* lenValue = ctx->getProperty(first, "length");
+        if (detail::isErrorValue(lenValue)) return lenValue;
+        double lenD = 0;
+        if (Value* err = toLengthDouble(ctx, lenValue, lenD)) return err;
+        if (lenD > static_cast<double>(kMaxLength / static_cast<double>(elemSize))) {
+            return detail::rangeError(ctx, "Invalid typed array length");
+        }
+        const size_t len = static_cast<size_t>(lenD);
+        Value* result = makeTypedArray(ctx, kind, len);
+        if (detail::isErrorValue(result)) return result;
+        PinGuard pinResult(result);
+        TypedArrayData* d = asTypedArray(result);
+        for (size_t i = 0; i < len; ++i) {
+            Value* key = ctx->createString(std::to_string(i));
+            if (key == ctx->oomValue()) return key;
+            PinGuard pinKey(key);
+            Value* v = ctx->getProperty(first, key);
+            if (detail::isErrorValue(v)) return v;
+            if (Value* err = typedArrayWriteElement(ctx, d, i, v)) return err;
+        }
+        return result;
     }
 
     size_t length = 0;

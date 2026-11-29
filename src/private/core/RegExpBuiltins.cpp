@@ -635,20 +635,26 @@ Value* regexpSourceGetter(IContext* ctx, Value* self, size_t, Value*[]) {
 }
 
 Value* regexpFlagsGetter(IContext* ctx, Value* self, size_t, Value*[]) {
-    RegExpData* data = regexpData(self);
-    if (data == nullptr) {
+    // §22.2.6.4：仅要求 this 是 Object，不要求 RegExp 内部槽。
+    if (self == nullptr || !detail::isObjectKind(self->type()->kind())) {
         return detail::typeError(
             ctx, "RegExp.prototype.flags called on incompatible receiver");
     }
+    // §22.2.6.4：逐个读取布尔属性（用户可覆盖，getter 异常须传播）。
+    static const struct {
+        const char* name;
+        char flag;
+    } kFlagProps[] = {
+        {"hasIndices", 'd'}, {"global", 'g'},     {"ignoreCase", 'i'},
+        {"multiline", 'm'},  {"dotAll", 's'},     {"unicode", 'u'},
+        {"unicodeSets", 'v'}, {"sticky", 'y'},
+    };
     std::string flags;
-    if (data->hasIndices) flags += 'd';
-    if (data->global) flags += 'g';
-    if (data->ignoreCase) flags += 'i';
-    if (data->multiline) flags += 'm';
-    if (data->dotAll) flags += 's';
-    if (data->unicode) flags += 'u';
-    if (data->unicodeSets) flags += 'v';
-    if (data->sticky) flags += 'y';
+    for (const auto& prop : kFlagProps) {
+        Value* value = ctx->getProperty(self, prop.name);
+        if (isError(value)) return value;
+        if (detail::toBoolean(value)) flags += prop.flag;
+    }
     return ctx->createString(flags);
 }
 
@@ -678,16 +684,34 @@ Value* regexpSymbolMatch(IContext* ctx, Value* self, size_t argc,
                                  "RegExp.prototype[Symbol.match] called on "
                                  "incompatible receiver");
     }
-    Value* input = argc > 0 ? toStringArg(ctx, argv[0]) : undefinedOf(ctx);
+    Value* input = argc > 0 ? toStringArg(ctx, argv[0])
+                            : ctx->createString("undefined");
     if (isError(input)) return input;
     PinGuard pinInput(input);
     const std::u16string subject = toUtf16(*stringData(input));
 
-    if (!data->global) return regExpExecValue(ctx, self, *data, input);
+    // §22.2.6.8 步骤 4-5：flags 经 Get(rx, "flags") 读取（可被用户覆盖），
+    // global / fullUnicode 均由 flags 决定，而非内部槽。
+    std::string flags;
+    {
+        Value* flagsValue = ctx->getProperty(self, "flags");
+        if (isError(flagsValue)) return flagsValue;
+        PinGuard pinFlags(flagsValue);
+        Value* flagsText = toStringArg(ctx, flagsValue);
+        if (isError(flagsText)) return flagsText;
+        flags = *stringData(flagsText);
+    }
+    const bool global = flags.find('g') != std::string::npos;
+    const bool fullUnicode = flags.find('u') != std::string::npos ||
+                             flags.find('v') != std::string::npos;
+    if (!global) return regExpExecValue(ctx, self, *data, input);
 
     Value* results = ctx->createArray();
     if (results == ctx->oomValue()) return results;
-    if (isError(setLastIndex(ctx, self, 0))) return ctx->oomValue();
+    PinGuard pinResults(results);
+    if (Value* reset = setLastIndex(ctx, self, 0)) {
+        if (isError(reset)) return reset;
+    }
 
     bool any = false;
     for (;;) {
@@ -705,7 +729,7 @@ Value* regexpSymbolMatch(IContext* ctx, Value* self, size_t argc,
             Value* error = nullptr;
             if (!readLastIndex(ctx, self, next, error)) return error;
             std::size_t width = 1;
-            if (data->unicode && next + 1 < subject.size()) {
+            if (fullUnicode && next + 1 < subject.size()) {
                 const char16_t high = subject[next];
                 const char16_t low = subject[next + 1];
                 if (high >= 0xD800 && high <= 0xDBFF && low >= 0xDC00 &&
@@ -713,8 +737,9 @@ Value* regexpSymbolMatch(IContext* ctx, Value* self, size_t argc,
                     width = 2;
                 }
             }
-            if (isError(setLastIndex(ctx, self, next + width)))
-                return ctx->oomValue();
+            if (Value* setErr = setLastIndex(ctx, self, next + width)) {
+                if (isError(setErr)) return setErr;
+            }
         }
     }
     return any ? results : nullOf(ctx);
@@ -728,7 +753,8 @@ Value* regexpSymbolSearch(IContext* ctx, Value* self, size_t argc,
                                  "RegExp.prototype[Symbol.search] called on "
                                  "incompatible receiver");
     }
-    Value* input = argc > 0 ? toStringArg(ctx, argv[0]) : undefinedOf(ctx);
+    Value* input = argc > 0 ? toStringArg(ctx, argv[0])
+                            : ctx->createString("undefined");
     if (isError(input)) return input;
     PinGuard pinInput(input);
 
@@ -915,7 +941,8 @@ Value* regexpSymbolReplace(IContext* ctx, Value* self, size_t argc,
                                  "RegExp.prototype[Symbol.replace] called on "
                                  "incompatible receiver");
     }
-    Value* input = argc > 0 ? toStringArg(ctx, argv[0]) : undefinedOf(ctx);
+    Value* input = argc > 0 ? toStringArg(ctx, argv[0])
+                            : ctx->createString("undefined");
     if (isError(input)) return input;
     // input 匿名：后续 ToString(replaceValue)、RegExpExec、替换展开都会分配。
     PinGuard pinInput(input);
@@ -930,8 +957,24 @@ Value* regexpSymbolReplace(IContext* ctx, Value* self, size_t argc,
         replacement = *stringData(text);
     }
 
-    if (data->global) {
-        if (isError(setLastIndex(ctx, self, 0))) return ctx->oomValue();
+    // §22.2.6.11 步骤 4-5：flags 经 Get(rx, "flags") 读取（可被用户覆盖）。
+    std::string flags;
+    {
+        Value* flagsValue = ctx->getProperty(self, "flags");
+        if (isError(flagsValue)) return flagsValue;
+        PinGuard pinFlags(flagsValue);
+        Value* flagsText = toStringArg(ctx, flagsValue);
+        if (isError(flagsText)) return flagsText;
+        flags = *stringData(flagsText);
+    }
+    const bool global = flags.find('g') != std::string::npos;
+    const bool fullUnicode = flags.find('u') != std::string::npos ||
+                             flags.find('v') != std::string::npos;
+
+    if (global) {
+        if (Value* reset = setLastIndex(ctx, self, 0)) {
+            if (isError(reset)) return reset;
+        }
     }
 
     std::string out;
@@ -967,14 +1010,14 @@ Value* regexpSymbolReplace(IContext* ctx, Value* self, size_t argc,
         }
 
         last = index + matchedLength;
-        if (!data->global) break;
+        if (!global) break;
 
         if (matchedLength == 0) {
             std::size_t next = 0;
             Value* error = nullptr;
             if (!readLastIndex(ctx, self, next, error)) return error;
             std::size_t width = 1;
-            if (data->unicode && next + 1 < subject.size()) {
+            if (fullUnicode && next + 1 < subject.size()) {
                 const char16_t first = subject[next];
                 const char16_t second = subject[next + 1];
                 if (first >= 0xD800 && first <= 0xDBFF && second >= 0xDC00 &&
@@ -982,8 +1025,9 @@ Value* regexpSymbolReplace(IContext* ctx, Value* self, size_t argc,
                     width = 2;
                 }
             }
-            if (isError(setLastIndex(ctx, self, next + width)))
-                return ctx->oomValue();
+            if (Value* setErr = setLastIndex(ctx, self, next + width)) {
+                if (isError(setErr)) return setErr;
+            }
         }
     }
 
@@ -1002,7 +1046,8 @@ Value* regexpSymbolSplit(IContext* ctx, Value* self, size_t argc,
                                  "RegExp.prototype[Symbol.split] called on "
                                  "incompatible receiver");
     }
-    Value* input = argc > 0 ? toStringArg(ctx, argv[0]) : undefinedOf(ctx);
+    Value* input = argc > 0 ? toStringArg(ctx, argv[0])
+                            : ctx->createString("undefined");
     if (isError(input)) return input;
     PinGuard pinInput(input);
     const std::u16string subject = toUtf16(*stringData(input));
@@ -1223,7 +1268,8 @@ Value* regexpSymbolMatchAll(IContext* ctx, Value* self, size_t argc,
             ctx, "String.prototype.matchAll called with a non-global RegExp");
     }
 
-    Value* input = argc > 0 ? toStringArg(ctx, argv[0]) : undefinedOf(ctx);
+    Value* input = argc > 0 ? toStringArg(ctx, argv[0])
+                            : ctx->createString("undefined");
     if (isError(input)) return input;
     PinGuard pinInput(input);
 
