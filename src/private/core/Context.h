@@ -183,6 +183,7 @@ class Context : public IContext {
     // %GeneratorFunction.prototype% / %AsyncGeneratorFunction.prototype%：
     // 生成器函数对象的 [[Prototype]]（其原型为 %Function.prototype%）。
     Value* generatorFunctionPrototype_ = nullptr;
+    Value* asyncFunctionPrototype_ = nullptr;  // %AsyncFunction.prototype%
     Value* asyncGeneratorFunctionPrototype_ = nullptr;
     Value* asyncIteratorPrototype_ = nullptr;   // %AsyncIteratorPrototype%
     Value* asyncGeneratorPrototype_ = nullptr;  // %AsyncGeneratorPrototype%
@@ -739,6 +740,9 @@ public:
     }
     Value* generatorFunctionPrototype() const override {
         return generatorFunctionPrototype_;
+    }
+    void setAsyncFunctionPrototype(Value* proto) override {
+        pinMemberRoot(asyncFunctionPrototype_, proto);
     }
     void setAsyncGeneratorFunctionPrototype(Value* proto) override {
         pinMemberRoot(asyncGeneratorFunctionPrototype_, proto);

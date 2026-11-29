@@ -299,6 +299,12 @@ Context::Context(infra::IAllocator* alloc, infra::Console* console,
         fatalExit();
     }
 
+    // 11c. 注册 %AsyncFunction% 与 %AsyncFunction.prototype%。
+    //      依赖 %Function.prototype% 与动态源码编译管线。
+    if (!registerAsyncFunctionBuiltins(this)) {
+        fatalExit();
+    }
+
     // 12. 注册全局 eval（直接 eval 判定依赖 %eval% 函数对象）。
     if (!registerEvalBuiltin(this)) {
         fatalExit();
@@ -429,6 +435,7 @@ Context::~Context() {
     memberRoots_.clear();
     // 生成器族原型不属于任何全局绑定，只由 Context 成员持有：归还永久根。
     for (Value** slot : {&generatorPrototype_, &generatorFunctionPrototype_,
+                         &asyncFunctionPrototype_,
                          &asyncGeneratorFunctionPrototype_,
                          &asyncIteratorPrototype_, &asyncGeneratorPrototype_}) {
         if (*slot != nullptr) {
@@ -2201,7 +2208,13 @@ void Context::setFunctionAsync(Value* fn, bool async) {
     if (fn->type()->kind() != TypeKind::Function) return;
     auto* d = static_cast<FunctionData*>(fn->data());
     d->asyncScript = async;
-    if (async) d->constructible = false;
+    if (!async) return;
+    d->constructible = false;
+    // async 函数对象的 [[Prototype]] 是 %AsyncFunction.prototype%
+    // （async generator 随后会被 setFunctionAsyncGenerator 覆盖为生成器族原型）。
+    if (asyncFunctionPrototype_ != nullptr) {
+        static_cast<ObjectData*>(fn->data())->prototype = asyncFunctionPrototype_;
+    }
 }
 
 void Context::setFunctionArguments(Value* fn, bool needsArguments, bool mapped) {
@@ -2502,6 +2515,22 @@ Value* Context::throwTypeError() {
     Value* thrower = createNativeFunction(throwTypeErrorNative, 0, {}, opts);
     if (thrower == oomValue_) return thrower;
     setFunctionName(thrower, "");
+    // §10.2.4：%ThrowTypeError% 的 length/name 不可配置，且对象不可扩展（冻结）。
+    Value* len = createNumber(0.0);
+    if (len == oomValue_) return len;
+    if (detail::isErrorValue(defineProperty(thrower, "length", len, false, false, false))) {
+        return oomValue_;
+    }
+    Value* nameValue = createString("");
+    if (nameValue == oomValue_) return nameValue;
+    if (detail::isErrorValue(
+            defineProperty(thrower, "name", nameValue, false, false, false))) {
+        return oomValue_;
+    }
+    if (detail::isErrorValue(
+            thrower->type()->preventExtensions(this, thrower))) {
+        return oomValue_;
+    }
     global_->add(thrower);
     throwTypeError_ = thrower;
     return thrower;
@@ -2535,14 +2564,26 @@ Value* Context::createArgumentsObject(Value* callee, size_t argc, Value* argv[],
     if (mapped) {
         auto* fd = static_cast<FunctionData*>(callee->data());
         size_t count = fd->paramNames.size() < argc ? fd->paramNames.size() : argc;
-        d->mappedNames.assign(fd->paramNames.begin(),
-                              fd->paramNames.begin() +
-                                  static_cast<std::ptrdiff_t>(count));
+        // §10.4.4.1 步骤 10-11：从后往前，只把每个形参名的「最后一次出现」
+        // 建立映射；重复形参的较早索引保持为普通数据属性（值为对应实参）。
+        d->mappedNames.assign(count, std::string());
+        for (size_t i = count; i-- > 0;) {
+            const std::string& name = fd->paramNames[i];
+            bool seen = false;
+            for (size_t j = i + 1; j < count; ++j) {
+                if (d->mappedNames[j] == name) {
+                    seen = true;
+                    break;
+                }
+            }
+            if (!seen) d->mappedNames[i] = name;
+        }
     }
 
     // 索引元素：映射索引由 indexedElement 实时读绑定；其余存普通属性。
     for (size_t i = 0; i < argc; ++i) {
-        if (mapped && i < d->mappedNames.size()) continue;
+        // 仅真正的映射索引跳过自有属性；重复形参的较早索引仍存实参值。
+        if (mapped && i < d->mappedNames.size() && !d->mappedNames[i].empty()) continue;
         Value* key = createString(std::to_string(i));
         if (key == oomValue_) return key;
         Value* r = defineProperty(obj, key, argv[i], true, true, true);

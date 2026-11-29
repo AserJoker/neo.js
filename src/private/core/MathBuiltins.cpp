@@ -269,10 +269,11 @@ Value* mathSumPrecise(IContext* ctx, Value* /*self*/, size_t argc, Value* argv[]
     Value* iterator = detail::getIterator(ctx, iterable);
     if (detail::isErrorValue(iterator)) return iterator;
 
-    std::vector<double> partials;
+    std::vector<double> values;
     bool hasNaN = false;
     bool hasPosInf = false;
     bool hasNegInf = false;
+    bool allNegZero = true;
 
     for (;;) {
         Value* next = detail::iteratorNext(ctx, iterator);
@@ -290,6 +291,7 @@ Value* mathSumPrecise(IContext* ctx, Value* /*self*/, size_t argc, Value* argv[]
             return detail::iteratorClose(ctx, iterator, typeErr);
         }
         double x = static_cast<NumberData*>(item->data())->value;
+        if (!(x == 0.0 && std::signbit(x))) allNegZero = false;
         if (std::isnan(x)) {
             hasNaN = true;
             continue;
@@ -298,71 +300,70 @@ Value* mathSumPrecise(IContext* ctx, Value* /*self*/, size_t argc, Value* argv[]
             if (x > 0) hasPosInf = true; else hasNegInf = true;
             continue;
         }
-        // Shewchuk 部分和：把 x 加到部分和序列，保留所有舍入误差。
-        size_t i = 0;
-        bool ovf = false;
-        double ovfX = 0.0;
-        double ovfY = 0.0;
-        size_t ovfJ = 0;
-        for (size_t j = 0; j < partials.size(); ++j) {
-            double y = partials[j];
-            if (std::fabs(x) < std::fabs(y)) std::swap(x, y);
-            const double hi = x + y;
-            const double lo = y - (hi - x);
-            if (!std::isfinite(hi) && std::isfinite(x) && std::isfinite(y)) {
-                // 中间溢出：保留两个操作数，等待后续异号项抵消。
-                ovf = true;
-                ovfX = x;
-                ovfY = y;
-                ovfJ = j;
-                break;
-            }
-            if (lo != 0.0) partials[i++] = lo;
-            x = hi;
-        }
-        if (ovf) {
-            std::vector<double> merged;
-            merged.reserve(partials.size() + 2);
-            for (size_t k = 0; k < i; ++k) merged.push_back(partials[k]);
-            merged.push_back(ovfX);
-            merged.push_back(ovfY);
-            for (size_t k = ovfJ + 1; k < partials.size(); ++k) {
-                merged.push_back(partials[k]);
-            }
-            partials.swap(merged);
-            continue;
-        }
-        partials.resize(i);
-        partials.push_back(x);
+        values.push_back(x);
     }
 
     if (hasNaN) return ctx->createNumber(std::nan(""));
     if (hasPosInf && hasNegInf) return ctx->createNumber(std::nan(""));
     if (hasPosInf) return ctx->createNumber(std::numeric_limits<double>::infinity());
     if (hasNegInf) return ctx->createNumber(-std::numeric_limits<double>::infinity());
-    if (partials.empty()) return ctx->createNumber(-0.0);
+    if (values.empty()) return ctx->createNumber(-0.0);
 
-    // 从最高位部分和向低位累加，并在必要时做 round-half-to-even。
-    double hi = partials.back();
+    // 中间和可能超过 DBL_MAX 而最终结果并不溢出（异号项抵消），故先把
+    // 所有输入按 2 的幂整体缩放，给 N 项留出余量后再做 Shewchuk 累加。
+    // 按 2 的幂缩放与单次舍入可交换，最后再缩放回来仍是正确舍入。
+    double maxAbs = 0.0;
+    for (double v : values) maxAbs = std::max(maxAbs, std::fabs(v));
+    int shift = 0;
+    if (maxAbs > 0.0) {
+        int bits = 0;
+        while ((static_cast<std::size_t>(1) << bits) < values.size() + 1) ++bits;
+        shift = std::ilogb(maxAbs) + bits - 1022;
+        if (shift < 0) shift = 0;
+    }
+    const double scaleDown = std::ldexp(1.0, -shift);
+
+    std::vector<double> partials;
+    for (double v : values) {
+        double x = v * scaleDown;
+        // Shewchuk 部分和：把 x 加到部分和序列，保留所有舍入误差。
+        size_t i = 0;
+        for (size_t j = 0; j < partials.size(); ++j) {
+            double y = partials[j];
+            if (std::fabs(x) < std::fabs(y)) std::swap(x, y);
+            const double hi = x + y;
+            const double lo = y - (hi - x);
+            if (lo != 0.0) partials[i++] = lo;
+            x = hi;
+        }
+        partials.resize(i);
+        partials.push_back(x);
+    }
+
+    // 部分和序列按幅值递增且互不重叠，精确表示总和。按 CPython math.fsum
+    // 的方式从最大的部分和向下累加，遇到首个非零舍入误差即停止，再对
+    // 「半值」情形做一次跨部分和的 round-half-even 修正，得到正确舍入。
+    size_t n = partials.size();
+    double hi = partials[--n];
     double lo = 0.0;
-    size_t i = partials.size() - 1;
-    while (i > 0) {
-        --i;
+    while (n > 0) {
         const double x = hi;
-        const double y = partials[i];
+        const double y = partials[--n];
         hi = x + y;
         const double yr = hi - x;
         lo = y - yr;
         if (lo != 0.0) break;
     }
-    if (i > 0 && ((lo < 0.0 && partials[i - 1] < 0.0) ||
-                  (lo > 0.0 && partials[i - 1] > 0.0))) {
+    if (n > 0 && ((lo < 0.0 && partials[n - 1] < 0.0) ||
+                  (lo > 0.0 && partials[n - 1] > 0.0))) {
         const double y = lo * 2.0;
         const double x = hi + y;
         const double yr = x - hi;
         if (y == yr) hi = x;
     }
-    return ctx->createNumber(hi);
+    // 空列表或全为 -0 时结果为 -0（§21.3.2.33）。
+    if (hi == 0.0 && allNegZero) return ctx->createNumber(-0.0);
+    return ctx->createNumber(std::ldexp(hi, shift));
 }
 
 // Math.random：宿主无 RNG 注入时的进程内 fallback。

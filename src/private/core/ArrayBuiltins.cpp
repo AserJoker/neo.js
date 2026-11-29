@@ -864,21 +864,29 @@ Value* arrayConcat(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
             }
             Value* v = ctx->getProperty(item, key);
             if (detail::isErrorValue(v)) return v;
+            // v 是匿名读取结果：随后 indexKey 分配可能触发 GC，须先钉住。
+            PinGuard pinV(v);
             if (Value* err = createData(ctx, result, indexKey(ctx, n), v)) return err;
             ++n;
         }
         return nullptr;
     };
 
+    // IsConcatSpreadable（§23.1.3.1.1）：非对象恒 false；对象先读
+    // @@isConcatSpreadable，非 undefined 时以 ToBoolean 为准，否则回退 IsArray。
     auto appendOne = [&](Value* item) -> Value* {
-        if (isArrayValue(item)) return appendSpreadable(item);
-        Value* spreadable =
-            ctx->getProperty(item, ctx->getWellKnownSymbol(WellKnownSymbol::IsConcatSpreadable));
-        if (detail::isErrorValue(spreadable)) return spreadable;
-        if (spreadable->type()->kind() != TypeKind::Undefined &&
-            detail::toBoolean(spreadable)) {
-            return appendSpreadable(item);
+        bool spreadable = false;
+        if (detail::isObjectKind(item->type()->kind())) {
+            Value* flag = ctx->getProperty(
+                item, ctx->getWellKnownSymbol(WellKnownSymbol::IsConcatSpreadable));
+            if (detail::isErrorValue(flag)) return flag;
+            if (flag->type()->kind() != TypeKind::Undefined) {
+                spreadable = detail::toBoolean(flag);
+            } else {
+                spreadable = isArrayValue(item);
+            }
         }
+        if (spreadable) return appendSpreadable(item);
         if (Value* err = createData(ctx, result, indexKey(ctx, n), item)) return err;
         ++n;
         return nullptr;
@@ -1004,29 +1012,41 @@ Value* arrayReverse(IContext* ctx, Value* self, size_t /*argc*/, Value* /*argv*/
     for (double lower = 0.0; lower < middle; lower += 1.0) {
         double upper = len - lower - 1.0;
         Value* lowerKey = indexKeyFromDouble(ctx, lower);
+        PinGuard pinLowerKey(lowerKey);
         Value* upperKey = indexKeyFromDouble(ctx, upper);
+        PinGuard pinUpperKey(upperKey);
+        // §23.1.3.24 步骤 7：lower 的 Has/Get 完成后再查 upper 的 Has/Get。
+        // getter 可在两次查询之间改变长度或删除元素，顺序可观测。
         bool lowerPresent = false;
         bool upperPresent = false;
         if (Value* e = hasElement(ctx, obj, lowerKey, lowerPresent)) return e;
-        if (Value* e = hasElement(ctx, obj, upperKey, upperPresent)) return e;
         Value* lowerValue = nullptr;
         Value* upperValue = nullptr;
+        PinGuard pinLowerValue;
+        PinGuard pinUpperValue;
         if (lowerPresent) {
             lowerValue = ctx->getProperty(obj, lowerKey);
             if (detail::isErrorValue(lowerValue)) return lowerValue;
+            pinLowerValue.reset(lowerValue);
         }
+        if (Value* e = hasElement(ctx, obj, upperKey, upperPresent)) return e;
         if (upperPresent) {
             upperValue = ctx->getProperty(obj, upperKey);
             if (detail::isErrorValue(upperValue)) return upperValue;
+            pinUpperValue.reset(upperValue);
         }
+        // §23.1.3.24 步骤 7：写回走 Set（可触发 setter/代理 set trap）。
+        // 仅当对侧存在时才写/删；两侧都缺失时不做任何操作。
         if (upperPresent) {
-            if (Value* e = createData(ctx, obj, lowerKey, upperValue)) return e;
-        } else {
+            Value* r = ctx->setProperty(obj, lowerKey, upperValue);
+            if (detail::isErrorValue(r)) return r;
+        } else if (lowerPresent) {
             if (Value* e = deletePropertyOrThrow(ctx, obj, lowerKey)) return e;
         }
         if (lowerPresent) {
-            if (Value* e = createData(ctx, obj, upperKey, lowerValue)) return e;
-        } else {
+            Value* r = ctx->setProperty(obj, upperKey, lowerValue);
+            if (detail::isErrorValue(r)) return r;
+        } else if (upperPresent) {
             if (Value* e = deletePropertyOrThrow(ctx, obj, upperKey)) return e;
         }
     }
@@ -1140,9 +1160,14 @@ Value* arraySort(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
     std::stable_sort(values.begin(), values.end(), compare);
     if (failed) return failure;
 
+    // §23.1.3.30 步骤 6：写回走 Set（触发访问器/原型 setter），而非
+    // CreateDataProperty——后者在索引已是不可配置访问器时会直接失败。
     uint32_t k = 0;
     for (Value* v : values) {
-        if (Value* err = createData(ctx, obj, indexKey(ctx, k), v)) return err;
+        Value* key = indexKey(ctx, k);
+        PinGuard pinKey(key);
+        Value* r = ctx->setProperty(obj, key, v);
+        if (detail::isErrorValue(r)) return r;
         ++k;
     }
     for (; k < len; ++k) {
@@ -1272,13 +1297,18 @@ Value* arrayFill(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
     if (err != nullptr) return err;
     double start = clampIndexDouble(rawStart, len);
     double end = len;
-    if (argc > 2) {
+    // §23.1.3.6 步骤 7：end 为 undefined 时取 len，而非 ToIntegerOrInfinity(undefined)=0。
+    if (argc > 2 && argv[2]->type()->kind() != TypeKind::Undefined) {
         double rawEnd = toIntegerOrInfinity(ctx, argv[2], err);
         if (err != nullptr) return err;
         end = clampIndexDouble(rawEnd, len);
     }
     for (double k = start; k < end; k += 1.0) {
-        if (Value* e = createData(ctx, obj, indexKeyFromDouble(ctx, k), value)) return e;
+        // §23.1.3.6 步骤 11：Set(O, Pk, value, true)，须触发原型/访问器 setter。
+        Value* key = indexKeyFromDouble(ctx, k);
+        PinGuard pinKey(key);
+        Value* r = ctx->setProperty(obj, key, value);
+        if (detail::isErrorValue(r)) return r;
     }
     return obj;
 }
@@ -1297,7 +1327,8 @@ Value* arrayCopyWithin(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
     if (err != nullptr) return err;
     double from = clampIndexDouble(rawStart, len);
     double final = len;
-    if (argc > 2) {
+    // §23.1.3.9 步骤 9：end 为 undefined 时取 len。
+    if (argc > 2 && argv[2]->type()->kind() != TypeKind::Undefined) {
         double rawEnd = toIntegerOrInfinity(ctx, argv[2], err);
         if (err != nullptr) return err;
         final = clampIndexDouble(rawEnd, len);
@@ -1313,13 +1344,18 @@ Value* arrayCopyWithin(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
     }
     for (double i = 0.0; i < count; i += 1.0) {
         Value* fromKey = indexKeyFromDouble(ctx, from);
+        PinGuard pinFromKey(fromKey);
         Value* toKey = indexKeyFromDouble(ctx, to);
+        PinGuard pinToKey(toKey);
         bool present = false;
         if (Value* e = hasElement(ctx, obj, fromKey, present)) return e;
         if (present) {
             Value* v = ctx->getProperty(obj, fromKey);
             if (detail::isErrorValue(v)) return v;
-            if (Value* e = createData(ctx, obj, toKey, v)) return e;
+            PinGuard pinV(v);
+            // §23.1.3.9 步骤 12：Set(O, toKey, fromValue, true)。
+            Value* r = ctx->setProperty(obj, toKey, v);
+            if (detail::isErrorValue(r)) return r;
         } else {
             if (Value* e = deletePropertyOrThrow(ctx, obj, toKey)) return e;
         }

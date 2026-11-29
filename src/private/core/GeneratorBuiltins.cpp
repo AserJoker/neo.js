@@ -269,4 +269,80 @@ bool registerGeneratorBuiltins(IContext* ctx) {
     return true;
 }
 
+// —— %AsyncFunction%（ES2024 §27.7.2）——
+// AsyncFunction(...args)：前 n-1 个参数是形参源码，最后一个是函数体源码。
+Value* asyncFunctionCtor(IContext* ctx, Value* /*self*/, size_t argc,
+                         Value* argv[]) {
+    std::string params;
+    std::string body;
+    for (size_t i = 0; i < argc; ++i) {
+        Value* text = ctx->toString(argv[i]);
+        if (detail::isErrorValue(text)) return text;
+        const std::string& str = static_cast<StringData*>(text->data())->value;
+        if (i + 1 == argc) {
+            body = str;
+        } else {
+            if (!params.empty()) params += ",";
+            params += str;
+        }
+    }
+    std::string source =
+        "(async function anonymous(" + params + "\n) {\n" + body + "\n})";
+    Value* src = ctx->createString(source);
+    if (src == ctx->oomValue()) return src;
+    return ctx->evalSource(src, nullptr, false);
+}
+
+bool registerAsyncFunctionBuiltins(IContext* ctx) {
+    // %AsyncFunction.prototype%：普通对象（非函数），原型 = %Function.prototype%。
+    Value* proto = ctx->createObject();
+    if (proto == ctx->oomValue()) return false;
+    if (Value* fnProto = ctx->functionPrototype()) {
+        if (ctx->setPrototype(proto, fnProto)->type()->kind() ==
+            TypeKind::Exception) {
+            return false;
+        }
+    }
+    ctx->setAsyncFunctionPrototype(proto);
+
+    // %AsyncFunction%：构造器（call/new 均可），原型 = %Function.prototype%。
+    Value* ctor = ctx->createNativeFunction(asyncFunctionCtor, 0);
+    if (ctor == ctx->oomValue()) return false;
+    ctx->setFunctionName(ctor, "AsyncFunction");
+    ctx->setFunctionConstructor(ctor, asyncFunctionCtor);
+    // §27.7.2.2：%AsyncFunction% 的 [[Prototype]] 是 %Function%（构造函数本身）。
+    Value* functionCtor = ctx->getProperty(ctx->globalObject(), "Function");
+    if (!detail::isErrorValue(functionCtor) &&
+        functionCtor->type()->kind() != TypeKind::Undefined) {
+        if (ctx->setPrototype(ctor, functionCtor)->type()->kind() ==
+            TypeKind::Exception) {
+            return false;
+        }
+    }
+    if (ctx->defineProperty(ctor, "length", ctx->createNumber(1.0), false, false,
+                            true)
+            ->type()->kind() == TypeKind::Exception) {
+        return false;
+    }
+    // ctor.prototype = %AsyncFunction.prototype%（不可写/不可枚举/不可配置）。
+    if (ctx->defineProperty(ctor, "prototype", proto, false, false, false)
+            ->type()->kind() == TypeKind::Exception) {
+        return false;
+    }
+    // proto.constructor = %AsyncFunction%（不可写/不可枚举/可配置）。
+    if (ctx->defineProperty(proto, "constructor", ctor, false, false, true)
+            ->type()->kind() == TypeKind::Exception) {
+        return false;
+    }
+    // @@toStringTag = "AsyncFunction"。
+    if (ctx->defineProperty(proto,
+                            ctx->getWellKnownSymbol(WellKnownSymbol::ToStringTag),
+                            ctx->createString("AsyncFunction"), false, false, true)
+            ->type()->kind() == TypeKind::Exception) {
+        return false;
+    }
+    // 注：%AsyncFunction% 不是全局属性，只能经 async 函数的 constructor 取得。
+    return true;
+}
+
 }  // namespace neo::core

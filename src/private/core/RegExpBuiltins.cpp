@@ -29,6 +29,7 @@
 #include "regex/RegexSubject.h"
 #include "unicode/Utf8.h"
 
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -517,7 +518,7 @@ Value* regexpExec(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
 }
 
 // ES2024 §22.2.7.1 RegExpExec：优先调用可覆写的 exec。
-Value* regExpExecValue(IContext* ctx, Value* regexp, const RegExpData& data,
+Value* regExpExecValue(IContext* ctx, Value* regexp, RegExpData* data,
                        Value* input) {
     Value* exec = ctx->getProperty(regexp, "exec");
     if (isError(exec)) return exec;
@@ -532,7 +533,11 @@ Value* regExpExecValue(IContext* ctx, Value* regexp, const RegExpData& data,
         }
         return result;
     }
-    return execString(ctx, regexp, data, toUtf16(*stringData(input)), input);
+    if (data == nullptr) {
+        return detail::typeError(
+            ctx, "RegExp exec called on an object without [[RegExpMatcher]]");
+    }
+    return execString(ctx, regexp, *data, toUtf16(*stringData(input)), input);
 }
 
 Value* regexpTest(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
@@ -546,7 +551,7 @@ Value* regexpTest(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
     if (isError(input)) return input;
     // input 匿名：regExpExecValue 内 getProperty/call 都会分配。
     PinGuard pinInput(input);
-    Value* result = regExpExecValue(ctx, self, *data, input);
+    Value* result = regExpExecValue(ctx, self, data, input);
     if (isError(result)) return result;
     return ctx->createBoolean(result->type()->kind() != TypeKind::Null);
 }
@@ -660,12 +665,15 @@ Value* regexpFlagsGetter(IContext* ctx, Value* self, size_t, Value*[]) {
 
 template <bool RegExpData::*Member>
 Value* regexpBoolGetter(IContext* ctx, Value* self, size_t, Value*[]) {
-    RegExpData* data = regexpData(self);
-    if (data == nullptr) {
+    // §22.2.6.4 等：非对象抛 TypeError；对象但无 [[OriginalFlags]] 返回 undefined
+    // （因此 RegExp.prototype 上的 flags getter 得到空串而非抛错）。
+    if (self == nullptr || !detail::isObjectKind(self->type()->kind())) {
         return detail::typeError(ctx,
                                  "RegExp prototype getter called on "
                                  "incompatible receiver");
     }
+    RegExpData* data = regexpData(self);
+    if (data == nullptr) return ctx->createUndefined();
     return ctx->createBoolean(data->*Member);
 }
 
@@ -678,8 +686,10 @@ Value* regexpSpeciesGetter(IContext* ctx, Value* self, size_t, Value*[]) {
 
 Value* regexpSymbolMatch(IContext* ctx, Value* self, size_t argc,
                          Value* argv[]) {
+    // §22.2.6.8 步骤 2：只要求 this 是对象；exec 可被覆写，内部槽在
+    // RegExpExec 回退路径才需要。
     RegExpData* data = regexpData(self);
-    if (data == nullptr) {
+    if (self == nullptr || !detail::isObjectKind(self->type()->kind())) {
         return detail::typeError(ctx,
                                  "RegExp.prototype[Symbol.match] called on "
                                  "incompatible receiver");
@@ -704,7 +714,7 @@ Value* regexpSymbolMatch(IContext* ctx, Value* self, size_t argc,
     const bool global = flags.find('g') != std::string::npos;
     const bool fullUnicode = flags.find('u') != std::string::npos ||
                              flags.find('v') != std::string::npos;
-    if (!global) return regExpExecValue(ctx, self, *data, input);
+    if (!global) return regExpExecValue(ctx, self, data, input);
 
     Value* results = ctx->createArray();
     if (results == ctx->oomValue()) return results;
@@ -715,7 +725,7 @@ Value* regexpSymbolMatch(IContext* ctx, Value* self, size_t argc,
 
     bool any = false;
     for (;;) {
-        Value* match = regExpExecValue(ctx, self, *data, input);
+        Value* match = regExpExecValue(ctx, self, data, input);
         if (isError(match)) return match;
         if (match->type()->kind() == TypeKind::Null) break;
         any = true;
@@ -748,7 +758,7 @@ Value* regexpSymbolMatch(IContext* ctx, Value* self, size_t argc,
 Value* regexpSymbolSearch(IContext* ctx, Value* self, size_t argc,
                           Value* argv[]) {
     RegExpData* data = regexpData(self);
-    if (data == nullptr) {
+    if (self == nullptr || !detail::isObjectKind(self->type()->kind())) {
         return detail::typeError(ctx,
                                  "RegExp.prototype[Symbol.search] called on "
                                  "incompatible receiver");
@@ -768,7 +778,9 @@ Value* regexpSymbolSearch(IContext* ctx, Value* self, size_t argc,
         if (isError(reset)) return reset;
     }
 
-    Value* match = regExpExecValue(ctx, self, *data, input);
+    Value* match = regExpExecValue(ctx, self, data, input);
+    // §22.2.6.14 步骤 9-10：RegExpExec 抛出时直接返回，不恢复 lastIndex。
+    if (isError(match)) return match;
 
     Value* current = ctx->getProperty(self, "lastIndex");
     if (isError(current)) return current;
@@ -776,7 +788,6 @@ Value* regexpSymbolSearch(IContext* ctx, Value* self, size_t argc,
         Value* restore = setLastIndexValue(ctx, self, previous);
         if (isError(restore)) return restore;
     }
-    if (isError(match)) return match;
     if (match->type()->kind() == TypeKind::Null) return ctx->createNumber(-1.0);
     return ctx->getProperty(match, "index");
 }
@@ -785,38 +796,13 @@ Value* matchElement(IContext* ctx, Value* match, std::size_t index) {
     return ctx->getProperty(match, std::to_string(index));
 }
 
-Value* matchText(IContext* ctx, Value* match, std::size_t index) {
-    Value* value = matchElement(ctx, match, index);
-    if (isError(value)) return value;
-    return toStringArg(ctx, value);
-}
-
-// 基于 RegExpExec 结果对象的 Get(match, "index")。
-Value* matchIndexValue(IContext* ctx, Value* match, std::size_t& out) {
-    Value* value = ctx->getProperty(match, "index");
-    if (isError(value)) return value;
-    uint32_t index = 0;
-    if (Value* error = detail::toLengthValue(ctx, value, index)) return error;
-    out = index;
-    return nullptr;
-}
-
 Value* expandReplacementValue(IContext* ctx, const std::string& replacement,
-                              const std::u16string& subject, Value* match) {
-    Value* matchedValue = matchText(ctx, match, 0);
-    if (isError(matchedValue)) return matchedValue;
-    PinGuard pinMatched(matchedValue);
-    const std::string matched = *stringData(matchedValue);
+                              const std::u16string& subject,
+                              const std::string& matched, std::size_t index,
+                              const std::vector<Value*>& captures,
+                              Value* namedCaptures) {
     const std::size_t matchedLength = toUtf16(matched).size();
-
-    std::size_t index = 0;
-    if (Value* error = matchIndexValue(ctx, match, index)) return error;
-
-    // m = 捕获组数量（match 数组长度减 1，首元素是整体匹配）。
-    uint32_t matchLength = 0;
-    if (Value* error = detail::lengthOf(ctx, match, matchLength)) return error;
-    const std::size_t captureCount =
-        matchLength > 0 ? static_cast<std::size_t>(matchLength - 1) : 0;
+    const std::size_t captureCount = captures.size();
 
     std::string out;
     for (std::size_t i = 0; i < replacement.size(); ++i) {
@@ -857,22 +843,16 @@ Value* expandReplacementValue(IContext* ctx, const std::string& replacement,
             if (!valid) {
                 out += '$';
             } else {
-                Value* capture = matchElement(ctx, match, captureIndex);
-                if (isError(capture)) return capture;
-                PinGuard pinCapture(capture);
+                Value* capture = captures[captureIndex - 1];
                 if (capture->type()->kind() != TypeKind::Undefined) {
-                    Value* text = toStringArg(ctx, capture);
-                    if (isError(text)) return text;
-                    out += *stringData(text);
+                    out += *stringData(capture);
                 }
                 i += consumed;
             }
         } else if (next == '<') {
-            Value* groups = ctx->getProperty(match, "groups");
-            if (isError(groups)) return groups;
-            PinGuard pinGroups(groups);
             // namedCaptures 为 undefined 时替换文本就是字面量 "$<"。
-            if (groups->type()->kind() == TypeKind::Undefined) {
+            if (namedCaptures == nullptr ||
+                namedCaptures->type()->kind() == TypeKind::Undefined) {
                 out += "$<";
                 ++i;
                 continue;
@@ -883,7 +863,7 @@ Value* expandReplacementValue(IContext* ctx, const std::string& replacement,
                 continue;
             }
             const std::string name = replacement.substr(i + 2, close - i - 2);
-            Value* capture = ctx->getProperty(groups, name);
+            Value* capture = ctx->getProperty(namedCaptures, name);
             if (isError(capture)) return capture;
             PinGuard pinCapture(capture);
             if (capture->type()->kind() != TypeKind::Undefined) {
@@ -899,44 +879,10 @@ Value* expandReplacementValue(IContext* ctx, const std::string& replacement,
     return ctx->createString(out);
 }
 
-Value* callReplacementValue(IContext* ctx, Value* replaceValue,
-                            Value* match, Value* input) {
-    uint32_t length = 0;
-    if (Value* error = detail::lengthOf(ctx, match, length)) return error;
-
-    std::vector<Value*> args;
-    args.reserve(static_cast<std::size_t>(length) + 3);
-    // 参数逐个来自匿名 getProperty 结果，后续 getProperty 可能触发 GC，
-    // 故收集期间必须钉住，直到 ctx->call 建立栈帧引用。
-    std::vector<PinGuard> pins(static_cast<std::size_t>(length) + 3);
-    for (uint32_t i = 0; i < length; ++i) {
-        Value* value = matchElement(ctx, match, i);
-        if (isError(value)) return value;
-        pins[args.size()].reset(value);
-        args.push_back(value);
-    }
-    Value* index = ctx->getProperty(match, "index");
-    if (isError(index)) return index;
-    pins[args.size()].reset(index);
-    args.push_back(index);
-    args.push_back(input);
-    Value* groups = ctx->getProperty(match, "groups");
-    if (isError(groups)) return groups;
-    if (groups->type()->kind() != TypeKind::Undefined) {
-        pins[args.size()].reset(groups);
-        args.push_back(groups);
-    }
-
-    Value* result = ctx->call(replaceValue, undefinedOf(ctx), args.size(),
-                              args.data());
-    if (isError(result)) return result;
-    return toStringArg(ctx, result);
-}
-
 Value* regexpSymbolReplace(IContext* ctx, Value* self, size_t argc,
                            Value* argv[]) {
     RegExpData* data = regexpData(self);
-    if (data == nullptr) {
+    if (self == nullptr || !detail::isObjectKind(self->type()->kind())) {
         return detail::typeError(ctx,
                                  "RegExp.prototype[Symbol.replace] called on "
                                  "incompatible receiver");
@@ -982,34 +928,110 @@ Value* regexpSymbolReplace(IContext* ctx, Value* self, size_t argc,
     bool any = false;
 
     for (;;) {
-        Value* match = regExpExecValue(ctx, self, *data, input);
+        Value* match = regExpExecValue(ctx, self, data, input);
         if (isError(match)) return match;
         if (match->type()->kind() == TypeKind::Null) break;
         any = true;
         // match 匿名：读取 index/元素/展开替换期间都会分配。
         PinGuard pinMatch(match);
 
-        std::size_t index = 0;
-        if (Value* error = matchIndexValue(ctx, match, index)) return error;
-        Value* matchedValue = matchText(ctx, match, 0);
+        // §22.2.6.11 步骤 14.a-14.j：公共前序，逐字段读取并强制转换
+        // （副作用可观测，故无论是否功能性替换都必须执行）。
+        uint32_t resultLength = 0;
+        if (Value* error = detail::lengthOf(ctx, match, resultLength)) return error;
+        const uint32_t nCaptures = resultLength > 0 ? resultLength - 1 : 0;
+        // matched + captures + namedCaptures 可能被后续分配回收，须钉住。
+        std::vector<PinGuard> pins(static_cast<std::size_t>(nCaptures) + 3);
+        std::size_t pinIndex = 0;
+        auto pin = [&](Value* v) {
+            pins[pinIndex++].reset(v);
+            return v;
+        };
+
+        Value* matchedRaw = matchElement(ctx, match, 0);
+        if (isError(matchedRaw)) return matchedRaw;
+        Value* matchedValue = toStringArg(ctx, matchedRaw);
         if (isError(matchedValue)) return matchedValue;
-        PinGuard pinMatched(matchedValue);
+        pin(matchedValue);
         const std::size_t matchedLength =
             toUtf16(*stringData(matchedValue)).size();
 
-        out += slice(subject, last, index);
-        if (functional) {
-            Value* text = callReplacementValue(ctx, replaceValue, match, input);
-            if (isError(text)) return text;
-            out += *stringData(text);
-        } else {
-            Value* text =
-                expandReplacementValue(ctx, replacement, subject, match);
-            if (isError(text)) return text;
-            out += *stringData(text);
+        std::vector<Value*> captures;
+        captures.reserve(nCaptures);
+        for (uint32_t n = 1; n <= nCaptures; ++n) {
+            Value* cap = matchElement(ctx, match, n);
+            if (isError(cap)) return cap;
+            if (cap->type()->kind() != TypeKind::Undefined) {
+                cap = toStringArg(ctx, cap);
+                if (isError(cap)) return cap;
+            }
+            captures.push_back(pin(cap));
         }
 
-        last = index + matchedLength;
+        // position = ToIntegerOrInfinity(? Get(result, "index"))。
+        Value* indexRaw = ctx->getProperty(match, "index");
+        if (isError(indexRaw)) return indexRaw;
+        Value* indexNum = detail::toNumberValue(ctx, indexRaw);
+        if (isError(indexNum)) return indexNum;
+        double position = static_cast<NumberData*>(indexNum->data())->value;
+        if (std::isnan(position)) position = 0.0;
+        position = std::trunc(position);
+
+        Value* groups = ctx->getProperty(match, "groups");
+        if (isError(groups)) return groups;
+        pin(groups);
+
+        std::size_t index = 0;
+        if (position > 0.0) {
+            index = static_cast<std::size_t>(position);
+            if (index > subject.size()) index = subject.size();
+        }
+
+        // §22.2.6.11 步骤 14.p：position 回退时忽略本次替换（仍按全局推进）。
+        if (index >= last) {
+            out += slice(subject, last, index);
+            if (functional) {
+                std::vector<Value*> args;
+                args.reserve(captures.size() + 4);
+                args.push_back(matchedValue);
+                for (Value* cap : captures) args.push_back(cap);
+                Value* posValue = ctx->createNumber(position);
+                if (posValue == ctx->oomValue()) return posValue;
+                PinGuard pinPos(posValue);
+                args.push_back(posValue);
+                args.push_back(input);
+                if (groups->type()->kind() != TypeKind::Undefined) {
+                    args.push_back(groups);
+                }
+                Value* result = ctx->call(replaceValue, undefinedOf(ctx),
+                                          args.size(), args.data());
+                if (isError(result)) return result;
+                Value* text = toStringArg(ctx, result);
+                if (isError(text)) return text;
+                out += *stringData(text);
+            } else {
+                Value* namedCaptures = groups;
+                if (groups->type()->kind() != TypeKind::Undefined) {
+                    // namedCaptures = ? ToObject(groups)。
+                    TypeKind gk = groups->type()->kind();
+                    if (gk == TypeKind::Null) {
+                        return detail::typeError(
+                            ctx, "Cannot convert undefined or null to object");
+                    }
+                    if (!detail::isObjectKind(gk)) {
+                        namedCaptures = ctx->createPrimitiveWrapper(groups);
+                        if (namedCaptures == ctx->oomValue()) return namedCaptures;
+                        pin(namedCaptures);
+                    }
+                }
+                Value* text = expandReplacementValue(
+                    ctx, replacement, subject, *stringData(matchedValue), index,
+                    captures, namedCaptures);
+                if (isError(text)) return text;
+                out += *stringData(text);
+            }
+            last = index + matchedLength;
+        }
         if (!global) break;
 
         if (matchedLength == 0) {
@@ -1040,8 +1062,7 @@ Value* speciesConstructor(IContext* ctx, Value* regexp);
 
 Value* regexpSymbolSplit(IContext* ctx, Value* self, size_t argc,
                          Value* argv[]) {
-    RegExpData* data = regexpData(self);
-    if (data == nullptr) {
+    if (self == nullptr || !detail::isObjectKind(self->type()->kind())) {
         return detail::typeError(ctx,
                                  "RegExp.prototype[Symbol.split] called on "
                                  "incompatible receiver");
@@ -1082,11 +1103,9 @@ Value* regexpSymbolSplit(IContext* ctx, Value* self, size_t argc,
     if (isError(ctorArgs[1])) return ctorArgs[1];
     Value* splitter = ctx->construct(ctor, 2, ctorArgs);
     if (isError(splitter)) return splitter;
+    // species 构造器可返回任意带 exec 的对象；仅回退到内建匹配时才需要
+    // [[RegExpMatcher]]（由 regExpExecValue 负责抛错）。
     RegExpData* splitData = regexpData(splitter);
-    if (splitData == nullptr) {
-        return detail::typeError(ctx,
-                                 "RegExp species must return a RegExp object");
-    }
 
     auto advance = [&subject, unicode](std::size_t index) {
         if (!unicode || index + 1 >= subject.size()) return index + 1;
@@ -1100,7 +1119,7 @@ Value* regexpSymbolSplit(IContext* ctx, Value* self, size_t argc,
     };
 
     if (subject.empty()) {
-        Value* match = regExpExecValue(ctx, splitter, *splitData, input);
+        Value* match = regExpExecValue(ctx, splitter, splitData, input);
         if (isError(match)) return match;
         if (match->type()->kind() != TypeKind::Null) return result;
         if (isError(ctx->arrayAppend(result, ctx->createString(""))))
@@ -1115,7 +1134,7 @@ Value* regexpSymbolSplit(IContext* ctx, Value* self, size_t argc,
         Value* setResult = setLastIndex(ctx, splitter, q);
         if (isError(setResult)) return setResult;
 
-        Value* match = regExpExecValue(ctx, splitter, *splitData, input);
+        Value* match = regExpExecValue(ctx, splitter, splitData, input);
         if (isError(match)) return match;
         if (match->type()->kind() == TypeKind::Null) {
             q = advance(q);
@@ -1193,7 +1212,7 @@ Value* regexpStringIteratorNext(IContext* ctx, Value* self, size_t,
         return makeIterResult(ctx, ctx->createUndefined(), true);
     }
 
-    Value* match = regExpExecValue(ctx, data->regexp, *matcher, data->string);
+    Value* match = regExpExecValue(ctx, data->regexp, matcher, data->string);
     if (isError(match)) return match;
     if (match->type()->kind() == TypeKind::Null) {
         data->done = true;
@@ -1866,9 +1885,16 @@ bool defineSymbolMethod(IContext* ctx, Value* target, WellKnownSymbol which,
     FunctionCreateOptions opts;
     opts.constructible = false;
     opts.hasPrototypeProperty = false;
-    Value* method = ctx->createNativeFunction(fn, length, {}, opts);
+    // 规范 length 是属性值而非最小实参数：minArgc=0，length 单独定义。
+    Value* method = ctx->createNativeFunction(fn, 0, {}, opts);
     if (method == ctx->oomValue()) return false;
-    ctx->setFunctionName(method, wellKnownSymbolName(which));
+    ctx->setFunctionName(method,
+                         std::string("[Symbol.") + wellKnownSymbolName(which) + "]");
+    Value* len = ctx->createNumber(static_cast<double>(length));
+    if (len == ctx->oomValue()) return false;
+    if (isError(ctx->defineProperty(method, "length", len, false, false, true))) {
+        return false;
+    }
     return !isError(ctx->defineProperty(
         target, ctx->getWellKnownSymbol(which), method, true, false, true));
 }
@@ -1954,19 +1980,19 @@ bool registerRegExpBuiltins(IContext* ctx) {
         return false;
 
     if (!defineSymbolMethod(ctx, proto, WellKnownSymbol::Match,
-                            regexpSymbolMatch, 0))
+                            regexpSymbolMatch, 1))
         return false;
     if (!defineSymbolMethod(ctx, proto, WellKnownSymbol::MatchAll,
-                            regexpSymbolMatchAll, 0))
+                            regexpSymbolMatchAll, 1))
         return false;
     if (!defineSymbolMethod(ctx, proto, WellKnownSymbol::Search,
-                            regexpSymbolSearch, 0))
+                            regexpSymbolSearch, 1))
         return false;
     if (!defineSymbolMethod(ctx, proto, WellKnownSymbol::Replace,
-                            regexpSymbolReplace, 0))
+                            regexpSymbolReplace, 2))
         return false;
     if (!defineSymbolMethod(ctx, proto, WellKnownSymbol::Split,
-                            regexpSymbolSplit, 0))
+                            regexpSymbolSplit, 2))
         return false;
 
     // 注：%RegExp.prototype% 规范上**没有** @@toStringTag，

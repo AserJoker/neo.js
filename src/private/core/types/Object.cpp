@@ -439,9 +439,8 @@ Value* ordinarySet(IContext* ctx, Value* obj, const PropertyKey& key, Value* val
                                                 existing.writable, existing.enumerable,
                                                 existing.configurable);
     }
-    Value* ext = receiver->type()->isExtensible(ctx, receiver);
-    if (isErrorResult(ext)) return ext;
-    if (!detail::toBoolean(ext)) return ctx->createBoolean(false);
+    // ES2024 §10.1.9.2 步骤 5.e：直接 DefineOwnProperty；可扩展性由
+    // [[DefineOwnProperty]] 自身校验（旧版额外的 IsExtensible 查询已移除）。
     return receiver->type()->defineProperty(ctx, receiver, key.value, value, true, true,
                                             true);
 }
@@ -521,7 +520,10 @@ Value* IType::getOwnProperty(IContext* ctx, Value* self, const PropertyKey& key,
     }
 
     if (hasIndexedElements()) {
-        if (key.name == "length" && hasIndexedLength(self)) {
+        // 自有属性表中的 "length"（如 TypedArray 上 defineProperty 出的数据属性）
+        // 优先于索引型虚拟 length，普通属性查找会随后命中它。
+        if (key.name == "length" && hasIndexedLength(self) &&
+            d->properties.find(key.name) == d->properties.end()) {
             Value* len = ctx->createNumber(static_cast<double>(indexedLength(self)));
             if (len == ctx->oomValue()) return len;
             // Array.length 可写；String 包装的 length 只读（ES2024 §10.4.3.1）。

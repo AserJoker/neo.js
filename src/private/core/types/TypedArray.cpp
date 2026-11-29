@@ -324,13 +324,8 @@ Value* TypedArrayType::defineProperty(IContext* ctx, Value* self, Value* key,
                 }
                 return ctx->createBoolean(true);
             }
-            if (pk.name == "length") {
-                // [[ArrayLength]] 只读、不可枚举、不可配置。
-                if (configurable || writable || enumerable) {
-                    return ctx->createBoolean(false);
-                }
-                return ctx->createBoolean(true);
-            }
+            // "length" 不是整数索引：走 OrdinaryDefineOwnProperty。原型上的
+            // length 访问器可被自有数据属性遮蔽（§10.4.5.1 步骤 5）。
         }
     }
     return ObjectType::defineProperty(ctx, self, key, value, writable, enumerable,

@@ -973,6 +973,10 @@ public:
     virtual void setAsyncGeneratorFunctionPrototype(Value* proto) = 0;
     virtual Value* asyncGeneratorFunctionPrototype() const = 0;
 
+    // %AsyncFunction.prototype%：async 函数对象的 [[Prototype]]（其原型为
+    // %Function.prototype%）。bootstrap 专用。
+    virtual void setAsyncFunctionPrototype(Value* proto) = 0;
+
     // %AsyncIteratorPrototype% / %AsyncGeneratorPrototype%（ES2024 §27.6）。
     virtual void setAsyncIteratorPrototype(Value* proto) = 0;
     virtual Value* asyncIteratorPrototype() const = 0;

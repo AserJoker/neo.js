@@ -23,6 +23,10 @@ class IContext;
 // 必须在 Iterator 内建之后调用（依赖 %Iterator.prototype%）。失败返回 false。
 bool registerGeneratorBuiltins(IContext* ctx);
 
+// 建立 %AsyncFunction% 与 %AsyncFunction.prototype%（ES2024 §27.7.2）。
+// 必须在 Function 内建之后调用（依赖 %Function.prototype%）。失败返回 false。
+bool registerAsyncFunctionBuiltins(IContext* ctx);
+
 }  // namespace neo::core
 
 #endif  // NEO_CORE_PRIVATE_GENERATOR_BUILTINS_H
