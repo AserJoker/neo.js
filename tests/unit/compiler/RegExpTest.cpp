@@ -401,6 +401,36 @@ TEST(RegExpTest, MatchAllAdvancesOnEmptyMatches) {
     EXPECT_DOUBLE_EQ(numberValue(result), 3.0);
 }
 
+TEST(RegExpTest, MatchAllToStringPrecedesFlagsAndIsGeneric) {
+    Fixture f;
+    Value* result = runScript(
+        f,
+        "var order = [];"
+        "var receiver = {"
+        "  get flags() { order.push('flags'); return 'g'; }"
+        "};"
+        "var arg = { toString() { order.push('arg'); return 'a'; } };"
+        "RegExp.prototype[Symbol.matchAll].call(receiver, arg);"
+        "var result = order.join(',');");
+    EXPECT_EQ(stringValue(result), "arg,flags");
+}
+
+TEST(RegExpTest, StringMatchAllRejectsNonGlobalOrUndefinedFlags) {
+    Fixture f;
+    Value* result = runScript(
+        f,
+        "var nonGlobal = false;"
+        "try { ''.matchAll(/a/); } catch (e) { nonGlobal = e instanceof TypeError; }"
+        "var undefinedFlags = false;"
+        "var re = /a/g;"
+        "Object.defineProperty(re, 'flags', { value: undefined });"
+        "try { ''.matchAll(re); } catch (e) {"
+        "  undefinedFlags = e instanceof TypeError;"
+        "}"
+        "var result = nonGlobal + ':' + undefinedFlags;");
+    EXPECT_EQ(stringValue(result), "true:true");
+}
+
 TEST(RegExpTest, GroupsObjectHasNullPrototypeAndIsUnconditional) {
     Fixture f;
     Value* result = runScript(

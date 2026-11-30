@@ -413,20 +413,41 @@ Value* applyNewTargetPrototype(IContext* ctx, Value* regexp, bool construct) {
 
 }  // namespace
 
+Value* isRegExpValue(IContext* ctx, Value* value, bool& result);
+
 Value* regexpCreate(IContext* ctx, size_t argc, Value* argv[], bool construct) {
     Value* patternArg = argc > 0 ? argv[0] : undefinedOf(ctx);
     Value* flagsArg = argc > 1 ? argv[1] : undefinedOf(ctx);
 
-    if (patternArg->type()->kind() == TypeKind::RegExp) {
-        RegExpData* source = regexpData(patternArg);
-        if (flagsArg->type()->kind() == TypeKind::Undefined) {
-            if (!construct) return patternArg;
-            Value* result = ctx->createRegExp(source->source, source->flags);
-            return applyNewTargetPrototype(ctx, result, construct);
+    // §22.2.3.1 step 2：先做 IsRegExp(pattern)（会读取 pattern[@@match]）。
+    bool patternIsRegExp = false;
+    if (Value* err = isRegExpValue(ctx, patternArg, patternIsRegExp)) return err;
+
+    if (patternIsRegExp) {
+        // 步骤 3：函数调用且 constructor 为 %RegExp% 时原样返回。
+        if (!construct) {
+            Value* patternConstructor =
+                ctx->getProperty(patternArg, "constructor");
+            if (isError(patternConstructor)) return patternConstructor;
+            if (patternConstructor == ctx->regexpCtor()) return patternArg;
         }
-        Value* flags = toStringArg(ctx, flagsArg);
-        if (isError(flags)) return flags;
-        Value* result = ctx->createRegExp(source->source, *stringData(flags));
+        // 步骤 4：P = Get(pattern, "source")；F = flags 或 Get(pattern, "flags")。
+        Value* source = ctx->getProperty(patternArg, "source");
+        if (isError(source)) return source;
+        Value* sourceText = toStringArg(ctx, source);
+        if (isError(sourceText)) return sourceText;
+        PinGuard pinSource(sourceText);
+        Value* flagsText = nullptr;
+        if (flagsArg->type()->kind() == TypeKind::Undefined) {
+            Value* patternFlags = ctx->getProperty(patternArg, "flags");
+            if (isError(patternFlags)) return patternFlags;
+            flagsText = toStringArg(ctx, patternFlags);
+        } else {
+            flagsText = toStringArg(ctx, flagsArg);
+        }
+        if (isError(flagsText)) return flagsText;
+        Value* result =
+            ctx->createRegExp(*stringData(sourceText), *stringData(flagsText));
         return applyNewTargetPrototype(ctx, result, construct);
     }
 
@@ -1299,35 +1320,37 @@ Value* speciesConstructor(IContext* ctx, Value* regexp) {
 
 Value* regexpSymbolMatchAll(IContext* ctx, Value* self, size_t argc,
                             Value* argv[]) {
-    RegExpData* data = regexpData(self);
-    if (data == nullptr) {
+    // §22.2.6.10：R 只需是对象；算法对普通对象同样通用（不要求 RegExp）。
+    if (self == nullptr || !detail::isObjectKind(self->type()->kind())) {
         return detail::typeError(ctx,
                                  "RegExp.prototype[Symbol.matchAll] called on "
                                  "incompatible receiver");
     }
 
+    // 步骤 3：S = ToString(string)，先于任何属性读取。
+    Value* input = toStringArg(ctx, argc > 0 ? argv[0] : undefinedOf(ctx));
+    if (isError(input)) return input;
+    PinGuard pinInput(input);
+
+    // 步骤 4：C = SpeciesConstructor(R, %RegExp%)。
+    Value* ctor = speciesConstructor(ctx, self);
+    if (isError(ctor)) return ctor;
+
+    // 步骤 5：flags = ToString(Get(R, "flags"))。
     Value* flagsValue = ctx->getProperty(self, "flags");
     if (isError(flagsValue)) return flagsValue;
     Value* flagsText = toStringArg(ctx, flagsValue);
     if (isError(flagsText)) return flagsText;
+    PinGuard pinFlags(flagsText);
     const std::string flags = *stringData(flagsText);
-    if (flags.find('g') == std::string::npos) {
-        return detail::typeError(
-            ctx, "String.prototype.matchAll called with a non-global RegExp");
-    }
 
-    Value* input = argc > 0 ? toStringArg(ctx, argv[0])
-                            : ctx->createString("undefined");
-    if (isError(input)) return input;
-    PinGuard pinInput(input);
-
-    Value* ctor = speciesConstructor(ctx, self);
-    if (isError(ctor)) return ctor;
-
+    // 步骤 6：matcher = Construct(C, «R, flags»)。
     Value* ctorArgs[2] = {self, flagsText};
     Value* matcher = ctx->construct(ctor, 2, ctorArgs);
     if (isError(matcher)) return matcher;
+    PinGuard pinMatcher(matcher);
 
+    // 步骤 7-8：lastIndex = ToLength(Get(R, "lastIndex"))；写回 matcher。
     std::size_t start = 0;
     Value* error = nullptr;
     if (!readLastIndex(ctx, self, start, error)) return error;
@@ -1337,10 +1360,11 @@ Value* regexpSymbolMatchAll(IContext* ctx, Value* self, size_t argc,
     Value* setResult = setLastIndexValue(ctx, matcher, lastIndex);
     if (isError(setResult)) return setResult;
 
+    const bool global = flags.find('g') != std::string::npos;
     const bool unicode = flags.find('u') != std::string::npos ||
                          flags.find('v') != std::string::npos;
     Value* iterator =
-        ctx->createRegExpStringIterator(matcher, input, true, unicode);
+        ctx->createRegExpStringIterator(matcher, input, global, unicode);
     if (isError(iterator)) return iterator;
 
     Value* next = ctx->createNativeFunction(regexpStringIteratorNext, 0);
@@ -1510,6 +1534,27 @@ Value* stringMatchAll(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
     Value* pattern = argc > 0 ? argv[0] : undefinedOf(ctx);
     if (pattern->type()->kind() != TypeKind::Undefined &&
         pattern->type()->kind() != TypeKind::Null) {
+        // §22.1.3.13 step 2b：RegExp 且 flags 不含 g（或 flags 为 null/
+        // undefined）时抛 TypeError，先于 GetMethod(@@matchAll)。
+        bool patternIsRegExp = false;
+        if (Value* err = isRegExpValue(ctx, pattern, patternIsRegExp)) return err;
+        if (patternIsRegExp) {
+            Value* flagsValue = ctx->getProperty(pattern, "flags");
+            if (isError(flagsValue)) return flagsValue;
+            if (flagsValue->type()->kind() == TypeKind::Null ||
+                flagsValue->type()->kind() == TypeKind::Undefined) {
+                return detail::typeError(
+                    ctx, "String.prototype.matchAll called with a RegExp whose "
+                         "flags is null or undefined");
+            }
+            Value* flagsText = toStringArg(ctx, flagsValue);
+            if (isError(flagsText)) return flagsText;
+            if (stringData(flagsText)->find('g') == std::string::npos) {
+                return detail::typeError(
+                    ctx, "String.prototype.matchAll called with a non-global "
+                         "RegExp");
+            }
+        }
         Value* protocolArgs[1] = {self};
         bool handled = false;
         Value* result = trySymbolProtocol(ctx, pattern, WellKnownSymbol::MatchAll, 1,
