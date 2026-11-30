@@ -1861,6 +1861,29 @@ TEST(CompilerTest, CompilesForOfObjectPattern) {
     EXPECT_DOUBLE_EQ(numberValue(value), 3.0);
 }
 
+TEST(CompilerTest, CompilesForOfVarObjectPatternMultipleIterations) {
+    Fixture f;
+    // var 解构的临时槽在循环体内重复执行，不应触发重复声明。
+    Value* value = runScriptResult(
+        f,
+        "var result = 0;"
+        "for (var { x } of [{ x: 1 }, { x: 2 }, { x: 3 }]) { result += x; }");
+    ASSERT_NE(value, nullptr);
+    ASSERT_EQ(value->type()->kind(), TypeKind::Number);
+    EXPECT_DOUBLE_EQ(numberValue(value), 6.0);
+}
+
+TEST(CompilerTest, CompilesForOfVarArrayPatternMultipleIterations) {
+    Fixture f;
+    Value* value = runScriptResult(
+        f,
+        "var result = 0;"
+        "for (var [a, b] of [[1, 2], [3, 4], [5, 6]]) { result += a + b; }");
+    ASSERT_NE(value, nullptr);
+    ASSERT_EQ(value->type()->kind(), TypeKind::Number);
+    EXPECT_DOUBLE_EQ(numberValue(value), 21.0);
+}
+
 TEST(CompilerTest, CompilesForInArrayPattern) {
     Fixture f;
     Value* value = runScriptResult(

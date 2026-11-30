@@ -160,6 +160,8 @@ void IteratorHelperData::enumerateChildren(IGCVisitor* visitor) {
     if (innerIterator != nullptr) visitor->visit(innerIterator);
     if (innerNext != nullptr) visitor->visit(innerNext);
     if (buffer != nullptr) visitor->visit(buffer);
+    if (zipKeys != nullptr) visitor->visit(zipKeys);
+    if (zipPadding != nullptr) visitor->visit(zipPadding);
 }
 
 IData* IteratorHelperData::clone(neo::infra::IAllocator* /*alloc*/) const {

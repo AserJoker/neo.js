@@ -184,6 +184,137 @@ TEST(IteratorHelpersTest, FlatMap) {
     EXPECT_EQ(numbers(out), (std::vector<double>{1, 11, 2, 12}));
 }
 
+namespace {
+
+bool doneOf(IContext* ctx, Value* result) {
+    return boolOf(ctx->getProperty(result, "done"));
+}
+
+Value* valueOf(IContext* ctx, Value* result) {
+    return ctx->getProperty(result, "value");
+}
+
+Value* callStatic(IContext* ctx, const char* name, size_t argc, Value* argv[]) {
+    Value* ctor = ctx->getProperty(ctx->globalObject(), "Iterator");
+    Value* fn = ctx->getProperty(ctor, name);
+    return ctx->call(fn, ctor, argc, argv);
+}
+
+}  // namespace
+
+TEST(IteratorHelpersTest, ZipShortest) {
+    Fixture f;
+    Value* inputs = f.ctx->createArray();
+    auto* id = static_cast<ArrayData*>(inputs->data());
+    id->setElement(0, f.make({1, 2, 3}));
+    id->setElement(1, f.make({4, 5, 6}));
+
+    Value* args[1] = {inputs};
+    Value* it = callStatic(f.ctx.get(), "zip", 1, args);
+    ASSERT_FALSE(isError(it));
+
+    Value* r1 = f.call(it, "next");
+    ASSERT_FALSE(doneOf(f.ctx.get(), r1));
+    EXPECT_EQ(numbers(valueOf(f.ctx.get(), r1)), (std::vector<double>{1, 4}));
+
+    Value* r2 = f.call(it, "next");
+    EXPECT_EQ(numbers(valueOf(f.ctx.get(), r2)), (std::vector<double>{2, 5}));
+
+    Value* r3 = f.call(it, "next");
+    EXPECT_EQ(numbers(valueOf(f.ctx.get(), r3)), (std::vector<double>{3, 6}));
+
+    Value* r4 = f.call(it, "next");
+    EXPECT_TRUE(doneOf(f.ctx.get(), r4));
+}
+
+TEST(IteratorHelpersTest, ZipLongestPadsWithOption) {
+    Fixture f;
+    Value* inputs = f.ctx->createArray();
+    auto* id = static_cast<ArrayData*>(inputs->data());
+    id->setElement(0, f.make({1}));
+    id->setElement(1, f.make({2, 3}));
+
+    Value* padding = f.make({9});
+    Value* options = f.ctx->createObject();
+    f.ctx->defineProperty(options, "mode", f.ctx->createString("longest"), true,
+                          true, true);
+    f.ctx->defineProperty(options, "padding", padding, true, true, true);
+
+    Value* args[2] = {inputs, options};
+    Value* it = callStatic(f.ctx.get(), "zip", 2, args);
+    ASSERT_FALSE(isError(it));
+
+    Value* r1 = f.call(it, "next");
+    EXPECT_EQ(numbers(valueOf(f.ctx.get(), r1)), (std::vector<double>{1, 2}));
+
+    Value* r2 = f.call(it, "next");
+    EXPECT_EQ(numbers(valueOf(f.ctx.get(), r2)), (std::vector<double>{9, 3}));
+
+    Value* r3 = f.call(it, "next");
+    EXPECT_TRUE(doneOf(f.ctx.get(), r3));
+}
+
+TEST(IteratorHelpersTest, ZipStrictRejectsUnequalLengths) {
+    Fixture f;
+    Value* inputs = f.ctx->createArray();
+    auto* id = static_cast<ArrayData*>(inputs->data());
+    id->setElement(0, f.make({1}));
+    id->setElement(1, f.make({2, 3}));
+
+    Value* options = f.ctx->createObject();
+    f.ctx->defineProperty(options, "mode", f.ctx->createString("strict"), true,
+                          true, true);
+
+    Value* args[2] = {inputs, options};
+    Value* it = callStatic(f.ctx.get(), "zip", 2, args);
+    ASSERT_FALSE(isError(it));
+
+    Value* r1 = f.call(it, "next");
+    EXPECT_EQ(numbers(valueOf(f.ctx.get(), r1)), (std::vector<double>{1, 2}));
+
+    EXPECT_TRUE(isError(f.call(it, "next")));
+}
+
+TEST(IteratorHelpersTest, ZipEmptyIsDoneImmediately) {
+    Fixture f;
+    Value* inputs = f.ctx->createArray();
+    Value* args[1] = {inputs};
+    Value* it = callStatic(f.ctx.get(), "zip", 1, args);
+    ASSERT_FALSE(isError(it));
+    EXPECT_TRUE(doneOf(f.ctx.get(), f.call(it, "next")));
+}
+
+TEST(IteratorHelpersTest, ZipKeyedBuildsNullPrototypeResult) {
+    Fixture f;
+    Value* inputs = f.ctx->createObject();
+    f.ctx->defineProperty(inputs, "a", f.make({1, 2}), true, true, true);
+    f.ctx->defineProperty(inputs, "b", f.make({3, 4}), true, true, true);
+
+    Value* args[1] = {inputs};
+    Value* it = callStatic(f.ctx.get(), "zipKeyed", 1, args);
+    ASSERT_FALSE(isError(it));
+
+    Value* r1 = f.call(it, "next");
+    ASSERT_FALSE(doneOf(f.ctx.get(), r1));
+    Value* obj = valueOf(f.ctx.get(), r1);
+    EXPECT_EQ(f.ctx->getPrototype(obj)->type()->kind(), TypeKind::Null);
+    EXPECT_EQ(numOf(f.ctx->getProperty(obj, "a")), 1.0);
+    EXPECT_EQ(numOf(f.ctx->getProperty(obj, "b")), 3.0);
+
+    Value* r2 = f.call(it, "next");
+    Value* obj2 = valueOf(f.ctx.get(), r2);
+    EXPECT_EQ(numOf(f.ctx->getProperty(obj2, "a")), 2.0);
+    EXPECT_EQ(numOf(f.ctx->getProperty(obj2, "b")), 4.0);
+
+    EXPECT_TRUE(doneOf(f.ctx.get(), f.call(it, "next")));
+}
+
+TEST(IteratorHelpersTest, ZipRejectsNonObjectIterables) {
+    Fixture f;
+    Value* args[1] = {f.ctx->createNumber(1)};
+    EXPECT_TRUE(isError(callStatic(f.ctx.get(), "zip", 1, args)));
+}
+
 TEST(IteratorHelpersTest, EagerConsumers) {
     Fixture f;
     Value* it = f.iterator(f.make({1, 2, 3}));

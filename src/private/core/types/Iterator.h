@@ -160,8 +160,20 @@ public:
     // flatMap 的当前内层迭代器
     Value* innerIterator = nullptr;
     Value* innerNext = nullptr;
-    // windows 的滑动窗口缓冲；concat 的 [iterable, method] 对数组
+    // windows 的滑动窗口缓冲；concat 的 [iterable, method] 对数组；
+    // zip 的底层迭代器数组（nullptr 元素表示 longest 模式下已耗尽）
     Value* buffer = nullptr;
+
+    // —— zip / zipKeyed 专用状态 ——
+    // callback 复用为与 buffer 平行的 next 方法数组；
+    // zipKeys 是 zipKeyed 的结果键（zip 为 nullptr）；
+    // zipPadding 是 longest 模式的逐位填充值（zip 为迭代器产出，zipKeyed 为按键 Get）；
+    // zipMode：0 = shortest、1 = longest、2 = strict；
+    // started 记录生成器是否已开始执行（区分 suspended-start / suspended-yield）。
+    Value* zipKeys = nullptr;
+    Value* zipPadding = nullptr;
+    uint8_t zipMode = 0;
+    bool started = false;
 
     void enumerateChildren(IGCVisitor* visitor) override;
     IData* clone(neo::infra::IAllocator* alloc) const override;

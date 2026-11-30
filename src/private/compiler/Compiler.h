@@ -114,6 +114,8 @@ private:
     // lexical=true 用 initialize（let/const），否则 store（var/参数）。
     void compileBindingPattern(const frontend::Node& pattern, bool lexical,
                                uint32_t depth);
+    // 解构临时槽：首次执行 define，循环中重复执行同一模式时改为 store。
+    void defineScratch(const std::string& name);
     void compileIfStatement(const frontend::IfStatement& node);
     void compileForStatement(const frontend::ForStatement& node,
                              const std::vector<std::string>& labels = {});

@@ -39,7 +39,9 @@
 #include "unicode/Utf8.h"
 
 #include <cmath>
+#include <memory>
 #include <string>
+#include <vector>
 
 namespace neo::core {
 
@@ -468,6 +470,10 @@ Value* iteratorDrop(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
     return iteratorHelperCreate(ctx, self, IteratorHelperKind::Drop, nullptr, limit);
 }
 
+// zip 实现位于文件后部，next/return 分派先声明。
+Value* zipStep(IContext* ctx, IteratorHelperData* d);
+Value* zipCloseOpen(IContext* ctx, IteratorHelperData* d, Value* completion);
+
 // 重入保护：辅助迭代器底层是生成器，执行中再次 next 须抛 TypeError
 // （§27.5.3.2 GeneratorValidate 的 state=executing）。
 struct HelperRunningGuard {
@@ -485,9 +491,14 @@ Value* iteratorHelperNext(IContext* ctx, Value* self, size_t /*argc*/,
         return detail::typeError(ctx, "next method called on incompatible receiver");
     }
     if (d->running) {
+        // zip 的 suspended-start 关闭期间状态已置 completed：重入 next 返回 done。
+        if (d->kind == IteratorHelperKind::Zip && d->done) {
+            return createIterResult(ctx, ctx->createUndefined(), true);
+        }
         return detail::typeError(ctx, "Iterator Helper is already running");
     }
     if (d->done) return createIterResult(ctx, ctx->createUndefined(), true);
+    if (d->kind == IteratorHelperKind::Zip) d->started = true;
     HelperRunningGuard guard(d);
 
     for (;;) {
@@ -694,6 +705,8 @@ Value* iteratorHelperNext(IContext* ctx, Value* self, size_t /*argc*/,
                 d->buffer = nextBuffer;
                 return createIterResult(ctx, window, false);
             }
+            case IteratorHelperKind::Zip:
+                return zipStep(ctx, d);
             case IteratorHelperKind::Concat: {
                 if (d->innerIterator != nullptr) {
                     Value* value =
@@ -752,6 +765,21 @@ Value* iteratorHelperReturn(IContext* ctx, Value* self, size_t /*argc*/,
         return detail::typeError(ctx, "Iterator Helper is already running");
     }
     if (d->done) return createIterResult(ctx, ctx->createUndefined(), true);
+    if (d->kind == IteratorHelperKind::Zip) {
+        // suspended-start：先置 completed（重入 next/return 返回 done），再关闭。
+        if (!d->started) {
+            d->done = true;
+            Value* c = zipCloseOpen(ctx, d, nullptr);
+            if (c != nullptr) return c;
+            return createIterResult(ctx, ctx->createUndefined(), true);
+        }
+        // suspended-yield：关闭期间 running=true（重入 next/return 抛 TypeError）。
+        HelperRunningGuard zipGuard(d);
+        Value* c = zipCloseOpen(ctx, d, nullptr);
+        d->done = true;
+        if (c != nullptr) return c;
+        return createIterResult(ctx, ctx->createUndefined(), true);
+    }
     HelperRunningGuard guard(d);
     d->done = true;
     if (d->innerIterator != nullptr) {
@@ -1186,6 +1214,465 @@ Value* iteratorConcat(IContext* ctx, Value* /*self*/, size_t argc, Value* argv[]
     return helper;
 }
 
+// —— Iterator.zip / Iterator.zipKeyed（ES2025 joint-iteration）——
+
+// 把 Value* 列表建成数组（元素均须非空）。
+Value* makeValueArray(IContext* ctx, const std::vector<Value*>& values) {
+    Value* arr = ctx->createArray();
+    if (arr == ctx->oomValue()) return arr;
+    auto* ad = static_cast<ArrayData*>(arr->data());
+    for (uint32_t i = 0; i < values.size(); ++i) ad->setElement(i, values[i]);
+    return arr;
+}
+
+// GetIterator(obj, sync)：读 @@iterator 并调用，再 GetIteratorDirect 读 next。
+Value* zipGetIterator(IContext* ctx, Value* obj, Value*& iterator,
+                      Value*& nextMethod) {
+    Value* method =
+        ctx->getProperty(obj, ctx->getWellKnownSymbol(WellKnownSymbol::Iterator));
+    if (detail::isErrorValue(method)) return method;
+    TypeKind mk = method->type()->kind();
+    if (mk == TypeKind::Undefined || mk == TypeKind::Null) {
+        return detail::typeError(ctx, "object is not iterable");
+    }
+    if (!detail::isCallable(method)) {
+        return detail::typeError(ctx, "@@iterator is not a function");
+    }
+    Value* it = ctx->call(method, obj, 0, nullptr);
+    if (detail::isErrorValue(it)) return it;
+    if (!detail::isObjectKind(it->type()->kind())) {
+        return detail::typeError(ctx, "@@iterator did not return an object");
+    }
+    Value* next = ctx->getProperty(it, "next");
+    if (detail::isErrorValue(next)) return next;
+    iterator = it;
+    nextMethod = next;
+    return nullptr;
+}
+
+// GetIteratorFlattenable(obj, reject-strings)：对象优先 @@iterator；无则把对象
+// 本身当迭代器；非对象一律 TypeError。
+Value* zipGetIteratorFlattenable(IContext* ctx, Value* obj, Value*& iterator,
+                                 Value*& nextMethod) {
+    if (!detail::isObjectKind(obj->type()->kind())) {
+        return detail::typeError(ctx, "Iterator.zip argument is not iterable");
+    }
+    Value* method =
+        ctx->getProperty(obj, ctx->getWellKnownSymbol(WellKnownSymbol::Iterator));
+    if (detail::isErrorValue(method)) return method;
+    Value* it = nullptr;
+    TypeKind mk = method->type()->kind();
+    if (mk == TypeKind::Undefined || mk == TypeKind::Null) {
+        it = obj;
+    } else {
+        if (!detail::isCallable(method)) {
+            return detail::typeError(ctx, "@@iterator is not a function");
+        }
+        it = ctx->call(method, obj, 0, nullptr);
+        if (detail::isErrorValue(it)) return it;
+        if (!detail::isObjectKind(it->type()->kind())) {
+            return detail::typeError(ctx, "@@iterator did not return an object");
+        }
+    }
+    Value* next = ctx->getProperty(it, "next");
+    if (detail::isErrorValue(next)) return next;
+    iterator = it;
+    nextMethod = next;
+    return nullptr;
+}
+
+// IteratorCloseAll：按列表逆序关闭；completion 为非空异常时优先保留它。
+Value* zipCloseVector(IContext* ctx, std::vector<Value*>& iters,
+                      Value* completion) {
+    Value* c = completion;
+    for (size_t i = iters.size(); i-- > 0;) {
+        c = detail::iteratorClose(ctx, iters[i], c);
+    }
+    return c;
+}
+
+// 关闭辅助迭代器持有的所有仍打开的底层迭代器（buffer 中非空项）。
+Value* zipCloseOpen(IContext* ctx, IteratorHelperData* d, Value* completion) {
+    auto* iters = static_cast<ArrayData*>(d->buffer->data());
+    auto* nexts = static_cast<ArrayData*>(d->callback->data());
+    Value* c = completion;
+    for (uint32_t i = iters->length(); i-- > 0;) {
+        Value* iter = iters->elementAt(i);
+        if (iter == nullptr) continue;
+        iters->setElement(i, nullptr);
+        nexts->setElement(i, nullptr);
+        c = detail::iteratorClose(ctx, iter, c);
+    }
+    return c;
+}
+
+// IteratorStep：只读 done，不读 value（strict 模式检查剩余迭代器用）。
+Value* zipStepDone(IContext* ctx, Value* iterator, Value* nextMethod, bool& done) {
+    done = false;
+    Value* result = ctx->call(nextMethod, iterator, 0, nullptr);
+    if (detail::isErrorValue(result)) return result;
+    if (!detail::isObjectKind(result->type()->kind())) {
+        return detail::typeError(ctx, "Iterator result is not an object");
+    }
+    Value* doneValue = ctx->getProperty(result, "done");
+    if (detail::isErrorValue(doneValue)) return doneValue;
+    done = detail::toBoolean(doneValue);
+    return nullptr;
+}
+
+// 取 longest 模式第 i 位的填充值（数组项为空时退回 undefined）。
+Value* zipPaddingAt(IContext* ctx, IteratorHelperData* d, uint32_t i) {
+    if (d->zipPadding != nullptr) {
+        auto* pads = static_cast<ArrayData*>(d->zipPadding->data());
+        Value* v = pads->elementAt(i);
+        if (v != nullptr) return v;
+    }
+    return ctx->createUndefined();
+}
+
+// 推进一行：成功返回 IteratorResult，出错返回异常值。
+Value* zipStep(IContext* ctx, IteratorHelperData* d) {
+    auto* iters = static_cast<ArrayData*>(d->buffer->data());
+    auto* nexts = static_cast<ArrayData*>(d->callback->data());
+    const uint32_t iterCount = iters->length();
+
+    bool anyOpen = false;
+    for (uint32_t i = 0; i < iterCount; ++i) {
+        if (iters->elementAt(i) != nullptr) {
+            anyOpen = true;
+            break;
+        }
+    }
+    if (!anyOpen) {
+        d->done = true;
+        return createIterResult(ctx, ctx->createUndefined(), true);
+    }
+
+    Value* results = ctx->createArray();
+    if (results == ctx->oomValue()) return results;
+    PinGuard pinResults(results);
+    auto* rd = static_cast<ArrayData*>(results->data());
+
+    for (uint32_t i = 0; i < iterCount; ++i) {
+        Value* iter = iters->elementAt(i);
+        Value* value = nullptr;
+        if (iter == nullptr) {
+            // longest：该位已耗尽，用填充值。
+            value = zipPaddingAt(ctx, d, i);
+        } else {
+            bool done = false;
+            Value* err = nullptr;
+            value = stepValue(ctx, iter, nexts->elementAt(i), done, err);
+            if (err != nullptr) {
+                // 出错迭代器先从 openIters 移除，再逆序关闭其余。
+                iters->setElement(i, nullptr);
+                nexts->setElement(i, nullptr);
+                d->done = true;
+                return zipCloseOpen(ctx, d, err);
+            }
+            if (done) {
+                iters->setElement(i, nullptr);
+                nexts->setElement(i, nullptr);
+                if (d->zipMode == 0) {  // shortest
+                    d->done = true;
+                    Value* c = zipCloseOpen(ctx, d, nullptr);
+                    if (c != nullptr) return c;
+                    return createIterResult(ctx, ctx->createUndefined(), true);
+                }
+                if (d->zipMode == 2) {  // strict
+                    if (i != 0) {
+                        Value* te = detail::typeError(
+                            ctx, "Iterator.zip strict mode iterators have "
+                                 "different lengths");
+                        d->done = true;
+                        return zipCloseOpen(ctx, d, te);
+                    }
+                    for (uint32_t k = 1; k < iterCount; ++k) {
+                        Value* kiter = iters->elementAt(k);
+                        if (kiter == nullptr) continue;
+                        bool kdone = false;
+                        Value* kerr = zipStepDone(ctx, kiter, nexts->elementAt(k),
+                                                   kdone);
+                        if (kerr != nullptr) {
+                            iters->setElement(k, nullptr);
+                            nexts->setElement(k, nullptr);
+                            d->done = true;
+                            return zipCloseOpen(ctx, d, kerr);
+                        }
+                        if (kdone) {
+                            iters->setElement(k, nullptr);
+                            nexts->setElement(k, nullptr);
+                        } else {
+                            Value* te = detail::typeError(
+                                ctx, "Iterator.zip strict mode iterators have "
+                                     "different lengths");
+                            d->done = true;
+                            return zipCloseOpen(ctx, d, te);
+                        }
+                    }
+                    d->done = true;
+                    return createIterResult(ctx, ctx->createUndefined(), true);
+                }
+                // longest：本行用填充值补位。
+                value = zipPaddingAt(ctx, d, i);
+            }
+        }
+        rd->setElement(i, value);
+    }
+
+    // 本行处理完所有迭代器后若已无打开的迭代器，则正常完成（不产出填充行）。
+    bool stillOpen = false;
+    for (uint32_t i = 0; i < iterCount; ++i) {
+        if (iters->elementAt(i) != nullptr) {
+            stillOpen = true;
+            break;
+        }
+    }
+    if (!stillOpen) {
+        d->done = true;
+        return createIterResult(ctx, ctx->createUndefined(), true);
+    }
+
+    if (d->zipKeys != nullptr) {
+        // zipKeyed：按 keys 顺序建 null 原型结果对象。
+        auto* keys = static_cast<ArrayData*>(d->zipKeys->data());
+        Value* obj = ctx->createObject();
+        if (obj == ctx->oomValue()) return obj;
+        PinGuard pinObj(obj);
+        for (uint32_t i = 0; i < iterCount; ++i) {
+            Value* r = ctx->defineProperty(obj, keys->elementAt(i),
+                                           rd->elementAt(i), true, true, true);
+            if (detail::isErrorValue(r)) return r;
+        }
+        Value* r = ctx->setPrototype(obj, ctx->createNull());
+        if (detail::isErrorValue(r)) return r;
+        return createIterResult(ctx, obj, false);
+    }
+    return createIterResult(ctx, results, false);
+}
+
+// Iterator.zip / Iterator.zipKeyed 的共同构造逻辑。
+Value* iteratorZipCreate(IContext* ctx, Value* iterables, Value* options,
+                         bool keyed) {
+    const char* name = keyed ? "Iterator.zipKeyed" : "Iterator.zip";
+    if (!detail::isObjectKind(iterables->type()->kind())) {
+        return detail::typeError(ctx, std::string(name) +
+                                           " iterables must be an object");
+    }
+
+    // GetOptionsObject：undefined → 空；对象 → 自身；其余 TypeError。
+    Value* optionsObj = nullptr;
+    if (options->type()->kind() != TypeKind::Undefined) {
+        if (!detail::isObjectKind(options->type()->kind())) {
+            return detail::typeError(ctx, std::string(name) +
+                                               " options must be an object");
+        }
+        optionsObj = options;
+    }
+
+    // mode：默认 shortest；只接受精确字符串（不触发 ToPrimitive）。
+    Value* modeValue = optionsObj != nullptr
+                           ? ctx->getProperty(optionsObj, "mode")
+                           : ctx->createUndefined();
+    if (detail::isErrorValue(modeValue)) return modeValue;
+    uint8_t mode = 0;
+    if (modeValue->type()->kind() != TypeKind::Undefined) {
+        if (modeValue->type()->kind() != TypeKind::String) {
+            return detail::typeError(ctx, std::string(name) +
+                                               " mode must be a string");
+        }
+        const std::string& m = static_cast<StringData*>(modeValue->data())->value;
+        if (m == "shortest") {
+            mode = 0;
+        } else if (m == "longest") {
+            mode = 1;
+        } else if (m == "strict") {
+            mode = 2;
+        } else {
+            return detail::typeError(ctx, std::string(name) +
+                                               " mode is invalid");
+        }
+    }
+
+    // padding：仅 longest 读取；须为 undefined 或对象。
+    Value* paddingOption = nullptr;
+    if (mode == 1 && optionsObj != nullptr) {
+        paddingOption = ctx->getProperty(optionsObj, "padding");
+        if (detail::isErrorValue(paddingOption)) return paddingOption;
+        if (paddingOption->type()->kind() != TypeKind::Undefined &&
+            !detail::isObjectKind(paddingOption->type()->kind())) {
+            return detail::typeError(ctx, std::string(name) +
+                                               " padding must be an object");
+        }
+        if (paddingOption->type()->kind() == TypeKind::Undefined) {
+            paddingOption = nullptr;
+        }
+    }
+
+    std::vector<Value*> itersVec;
+    std::vector<Value*> nextsVec;
+    std::vector<Value*> keysVec;
+    std::vector<std::unique_ptr<PinGuard>> pins;
+    // 键在构建 keysArr 前须保持存活（ownPropertyKeys 返回的键是匿名值）。
+    std::vector<std::unique_ptr<PinGuard>> keyPins;
+
+    if (keyed) {
+        // [[OwnPropertyKeys]] → 逐键 GetOwnProperty/Get → GetIteratorFlattenable。
+        std::vector<Value*> allKeys;
+        if (Value* err = ownPropertyKeys(ctx, iterables, false, true, allKeys,
+                                         &keyPins)) {
+            return err;
+        }
+        for (Value* key : allKeys) {
+            Value* en = ctx->isEnumerableOwn(iterables, key);
+            if (detail::isErrorValue(en)) return zipCloseVector(ctx, itersVec, en);
+            if (!detail::toBoolean(en)) continue;
+            Value* value = ctx->getProperty(iterables, key);
+            if (detail::isErrorValue(value)) {
+                return zipCloseVector(ctx, itersVec, value);
+            }
+            if (value->type()->kind() == TypeKind::Undefined) continue;
+            PinGuard pinValue(value);
+            Value* iter = nullptr;
+            Value* next = nullptr;
+            if (Value* err =
+                    zipGetIteratorFlattenable(ctx, value, iter, next)) {
+                return zipCloseVector(ctx, itersVec, err);
+            }
+            keysVec.push_back(key);
+            itersVec.push_back(iter);
+            nextsVec.push_back(next);
+            pins.push_back(std::make_unique<PinGuard>(iter));
+            pins.push_back(std::make_unique<PinGuard>(next));
+        }
+    } else {
+        // GetIterator(iterables) → 反复 IteratorStepValue → GetIteratorFlattenable。
+        Value* inputIter = nullptr;
+        Value* inputNext = nullptr;
+        if (Value* err = zipGetIterator(ctx, iterables, inputIter, inputNext)) {
+            return err;
+        }
+        PinGuard pinInputIter(inputIter);
+        PinGuard pinInputNext(inputNext);
+        for (;;) {
+            bool done = false;
+            Value* err = nullptr;
+            Value* value = stepValue(ctx, inputIter, inputNext, done, err);
+            if (err != nullptr) return zipCloseVector(ctx, itersVec, err);
+            if (done) break;
+            PinGuard pinValue(value);
+            Value* iter = nullptr;
+            Value* next = nullptr;
+            if (Value* e = zipGetIteratorFlattenable(ctx, value, iter, next)) {
+                // 逆序关闭已建迭代器，最后关闭输入迭代器。
+                Value* c = zipCloseVector(ctx, itersVec, e);
+                return detail::iteratorClose(ctx, inputIter, c);
+            }
+            itersVec.push_back(iter);
+            nextsVec.push_back(next);
+            pins.push_back(std::make_unique<PinGuard>(iter));
+            pins.push_back(std::make_unique<PinGuard>(next));
+        }
+    }
+
+    // padding 值列表（仅 longest）。
+    std::vector<Value*> padsVec;
+    if (mode == 1) {
+        if (keyed) {
+            for (Value* key : keysVec) {
+                Value* v = ctx->createUndefined();
+                if (paddingOption != nullptr) {
+                    v = ctx->getProperty(paddingOption, key);
+                    if (detail::isErrorValue(v)) {
+                        return zipCloseVector(ctx, itersVec, v);
+                    }
+                }
+                padsVec.push_back(v);
+                pins.push_back(std::make_unique<PinGuard>(v));
+            }
+        } else if (paddingOption == nullptr) {
+            Value* u = ctx->createUndefined();
+            for (size_t i = 0; i < itersVec.size(); ++i) padsVec.push_back(u);
+        } else {
+            Value* padIter = nullptr;
+            Value* padNext = nullptr;
+            if (Value* err =
+                    zipGetIterator(ctx, paddingOption, padIter, padNext)) {
+                return zipCloseVector(ctx, itersVec, err);
+            }
+            PinGuard pinPadIter(padIter);
+            PinGuard pinPadNext(padNext);
+            bool usingIterator = true;
+            for (size_t i = 0; i < itersVec.size(); ++i) {
+                if (usingIterator) {
+                    bool done = false;
+                    Value* err = nullptr;
+                    Value* v = stepValue(ctx, padIter, padNext, done, err);
+                    if (err != nullptr) {
+                        return zipCloseVector(ctx, itersVec, err);
+                    }
+                    if (done) {
+                        usingIterator = false;
+                    } else {
+                        padsVec.push_back(v);
+                        pins.push_back(std::make_unique<PinGuard>(v));
+                        continue;
+                    }
+                }
+                padsVec.push_back(ctx->createUndefined());
+            }
+            if (usingIterator) {
+                Value* c = detail::iteratorClose(ctx, padIter, nullptr);
+                if (c != nullptr) return zipCloseVector(ctx, itersVec, c);
+            }
+        }
+    }
+
+    Value* itersArr = makeValueArray(ctx, itersVec);
+    if (itersArr == ctx->oomValue()) return itersArr;
+    PinGuard pinIters(itersArr);
+    Value* nextsArr = makeValueArray(ctx, nextsVec);
+    if (nextsArr == ctx->oomValue()) return nextsArr;
+    PinGuard pinNexts(nextsArr);
+    Value* keysArr = nullptr;
+    Value* padsArr = nullptr;
+    if (keyed) {
+        keysArr = makeValueArray(ctx, keysVec);
+        if (keysArr == ctx->oomValue()) return keysArr;
+    }
+    if (mode == 1) {
+        padsArr = makeValueArray(ctx, padsVec);
+        if (padsArr == ctx->oomValue()) return padsArr;
+    }
+    PinGuard pinKeys(keysArr);
+    PinGuard pinPads(padsArr);
+
+    Value* helper = ctx->createIteratorHelper(nullptr, nullptr,
+                                               IteratorHelperKind::Zip,
+                                               nextsArr, 0.0);
+    if (detail::isErrorValue(helper)) return helper;
+    IteratorHelperData* d = asIteratorHelper(helper);
+    if (d == nullptr) return helper;
+    d->buffer = itersArr;
+    d->zipKeys = keysArr;
+    d->zipPadding = padsArr;
+    d->zipMode = mode;
+    return helper;
+}
+
+Value* iteratorZip(IContext* ctx, Value* /*self*/, size_t argc, Value* argv[]) {
+    Value* iterables = argc > 0 ? argv[0] : ctx->createUndefined();
+    Value* options = argc > 1 ? argv[1] : ctx->createUndefined();
+    return iteratorZipCreate(ctx, iterables, options, false);
+}
+
+Value* iteratorZipKeyed(IContext* ctx, Value* /*self*/, size_t argc,
+                        Value* argv[]) {
+    Value* iterables = argc > 0 ? argv[0] : ctx->createUndefined();
+    Value* options = argc > 1 ? argv[1] : ctx->createUndefined();
+    return iteratorZipCreate(ctx, iterables, options, true);
+}
+
 // —— Iterator.prototype 上的访问器与方法 ——
 
 // constructor 访问器 getter：返回 Iterator 构造函数
@@ -1440,6 +1927,9 @@ bool registerIteratorBuiltins(IContext* ctx) {
     ok &= defineMethod(ctx, iteratorFn, "from", iteratorFrom, 0, 1);
     // Iterator.concat（§27.1.4.x）
     ok &= defineMethod(ctx, iteratorFn, "concat", iteratorConcat, 0, 0);
+    // Iterator.zip / Iterator.zipKeyed（ES2025 joint-iteration）
+    ok &= defineMethod(ctx, iteratorFn, "zip", iteratorZip, 0, 1);
+    ok &= defineMethod(ctx, iteratorFn, "zipKeyed", iteratorZipKeyed, 0, 1);
 
     // —— 7. %ArrayIteratorPrototype% 成员 ——
     ok &= defineMethod(ctx, arrayIterProto, "next", arrayIteratorNext, 0);

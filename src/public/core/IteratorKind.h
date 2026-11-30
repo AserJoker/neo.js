@@ -29,6 +29,7 @@ enum class IteratorHelperKind : uint8_t {
     Chunks,
     Windows,
     Concat,
+    Zip,  // Iterator.zip / Iterator.zipKeyed（ES2025 joint-iteration）
 };
 
 // 集合种类（Map/Set/WeakMap/WeakSet 共用一套对象布局与类型）。

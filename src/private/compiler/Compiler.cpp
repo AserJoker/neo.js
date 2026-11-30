@@ -3576,6 +3576,14 @@ void Compiler::compileUpdateExpression(
 
 // —— 函数 ——
 
+void Compiler::defineScratch(const std::string& name) {
+    // 栈顶值写入临时槽：绑定不存在时 define，已存在时 store。
+    // 解构模式在循环体内会重复执行，临时槽不能每次 define（同作用域重复声明）。
+    code_->dup();
+    code_->defineIfMissing(name);
+    code_->store(name);
+}
+
 void Compiler::compileBindingPattern(const frontend::Node& pattern,
                                      bool lexical, uint32_t depth) {
     // 临时变量名用全局唯一编号，避免同一作用域内多个解构模式重名。
@@ -3632,11 +3640,11 @@ void Compiler::compileBindingPattern(const frontend::Node& pattern,
             const std::string doneName =
                 "*dest-done-" + std::to_string(tempId) + "*";
             code_->getIterator();
-            code_->define(iterName);
+            defineScratch(iterName);
             code_->pushUndefined();
-            code_->define(resultName);
+            defineScratch(resultName);
             code_->pushBoolean(false);
-            code_->define(doneName);
+            defineScratch(doneName);
 
             // 整个解构包在 try/finally 中：正常或异常退出时，若迭代器尚未
             // 耗尽则 IteratorClose（§8.6.3 / §14.3.3.5）。
@@ -3706,7 +3714,7 @@ void Compiler::compileBindingPattern(const frontend::Node& pattern,
                         }
                     }
                     code_->newArray(0);
-                    code_->define(arrayName);
+                    defineScratch(arrayName);
                     uint32_t loop = code_->here();
                     code_->pushBoolean(true);
                     code_->store(doneName);
@@ -3864,7 +3872,7 @@ void Compiler::compileBindingPattern(const frontend::Node& pattern,
             code_->throwTypeError(
                 "Cannot destructure null or undefined");
             code_->patchU32(coercible + 2, code_->here());
-            code_->define(objectName);
+            defineScratch(objectName);
 
             // computed 键只求值一次：非 rest 属性在解构时把键存入临时槽，
             // rest 再按源码顺序取回，避免重复求值（可能带副作用）。
@@ -3957,7 +3965,7 @@ void Compiler::compileBindingPattern(const frontend::Node& pattern,
                                   std::to_string(index) + "*";
                     compilePropertyKey(prop);
                     if (prop.computed) code_->toPropertyKey();
-                    code_->define(srcKeySlot);
+                    defineScratch(srcKeySlot);
                     // 2. 目标 Reference（§13.15.5.4 步骤 1）。
                     compileExpression(*member.object);
                     const frontend::PrivateIdentifier* privateKey = nullptr;
@@ -4027,12 +4035,12 @@ void Compiler::compileBindingPattern(const frontend::Node& pattern,
                             // 1. 源 PropertyName。
                             compilePropertyKey(prop);
                             if (prop.computed) code_->toPropertyKey();
-                            code_->define(srcKeySlot);
+                            defineScratch(srcKeySlot);
                             // 2. 目标 Reference（object 与 key 表达式，键未定型）。
                             compileExpression(*member.object);
-                            code_->define(objSlot);
+                            defineScratch(objSlot);
                             compileMemberKey(member);
-                            code_->define(keySlot);
+                            defineScratch(keySlot);
                             // 3. GetV。
                             code_->load(objectName);
                             code_->load(srcKeySlot);
@@ -4050,7 +4058,7 @@ void Compiler::compileBindingPattern(const frontend::Node& pattern,
                             }
                             code_->patchU32(keep + 2, code_->here());
                             // 5. PutValue（此处才 ToPropertyKey 目标键）。
-                            code_->define(valSlot);
+                            defineScratch(valSlot);
                             code_->load(objSlot);
                             code_->load(keySlot);
                             code_->load(valSlot);
@@ -4080,7 +4088,7 @@ void Compiler::compileBindingPattern(const frontend::Node& pattern,
                         // 1. 源 PropertyName（computed 需 ToPropertyKey）。
                         compilePropertyKey(prop);
                         if (prop.computed) code_->toPropertyKey();
-                        code_->define(keySlot);
+                        defineScratch(keySlot);
                         // 2. ResolveBinding(target)。
                         code_->resolveWithRef(name);
                         // 3. GetV。
@@ -4112,7 +4120,7 @@ void Compiler::compileBindingPattern(const frontend::Node& pattern,
                     code_->toPropertyKey();
                     // 保留一份键值给 rest 排除；define 弹走副本。
                     code_->dup();
-                    code_->define(keySlots[index]);
+                    defineScratch(keySlots[index]);
                 }
                 code_->getProp();
                 if (prop.value) {
@@ -4138,7 +4146,7 @@ void Compiler::compileBindingPattern(const frontend::Node& pattern,
             }
             const std::string valueName =
                 "*dest-val-" + std::to_string(tempId) + "*";
-            code_->define(valueName);
+            defineScratch(valueName);
             compileExpression(*member.object);
             if (member.property &&
                 member.property->kind() == NodeKind::PrivateIdentifier) {
