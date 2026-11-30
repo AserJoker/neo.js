@@ -194,13 +194,16 @@ TEST(AtomicsTest, UnsignedWrapAndBigInt) {
     EXPECT_EQ(neo::core::detail::bigIntValue(now).toUint64(), 5u);
 }
 
-TEST(AtomicsTest, RejectsNonSharedAndFloat) {
+TEST(AtomicsTest, AcceptsNonSharedRejectsFloat) {
     Fixture f;
 
+    // ES2025：Atomics 允许非共享 ArrayBuffer 支撑的整数 TypedArray。
     Value* ab = f.arrayBuffer(8);
     Value* ta = f.view("Int32Array", ab);
     ASSERT_FALSE(isError(ta));
-    EXPECT_TRUE(isError(atomics2(f, "load", ta, f.ctx->createNumber(0))));
+    Value* loaded = atomics2(f, "load", ta, f.ctx->createNumber(0));
+    ASSERT_FALSE(isError(loaded));
+    EXPECT_EQ(numOf(loaded), 0.0);
 
     // ArrayBuffer.isView 同时识别 DataView 与 TypedArray。
     Value* isView = f.ctx->getProperty(f.ctor("ArrayBuffer"), "isView");
