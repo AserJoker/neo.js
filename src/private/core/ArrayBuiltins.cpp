@@ -1084,6 +1084,48 @@ std::vector<uint16_t> toUtf16(std::string_view s) {
     return out;
 }
 
+// SortCompare（ES2024 §23.1.3.30.1）：true 表示 x 排在 y 之前。
+// 出错时写入 failure（保持非 nullptr）并返回 false。
+bool sortCompare(IContext* ctx, Value* comparator, Value* x, Value* y,
+                 Value*& failure) {
+    bool xUndef = x->type()->kind() == TypeKind::Undefined;
+    bool yUndef = y->type()->kind() == TypeKind::Undefined;
+    if (xUndef || yUndef) {
+        if (xUndef && yUndef) return false;
+        return !xUndef;  // 非 undefined 排在 undefined 前
+    }
+    if (comparator != nullptr) {
+        Value* args[2] = {x, y};
+        Value* r = ctx->call(comparator, ctx->createUndefined(), 2, args);
+        if (detail::isErrorValue(r)) {
+            failure = r;
+            return false;
+        }
+        PinGuard pinR(r);
+        Value* n = detail::toNumberValue(ctx, r);
+        if (detail::isErrorValue(n)) {
+            failure = n;
+            return false;
+        }
+        double d = static_cast<NumberData*>(n->data())->value;
+        if (std::isnan(d) || d == 0.0) return false;
+        return d < 0.0;
+    }
+    Value* xs = detail::toStringValue(ctx, x);
+    if (detail::isErrorValue(xs)) {
+        failure = xs;
+        return false;
+    }
+    PinGuard pinXs(xs);
+    Value* ys = detail::toStringValue(ctx, y);
+    if (detail::isErrorValue(ys)) {
+        failure = ys;
+        return false;
+    }
+    return toUtf16(detail::valueToString(xs)) <
+           toUtf16(detail::valueToString(ys));
+}
+
 // sort(comparefn)（ES2024 §23.1.3.30）：undefined 恒排末尾，空洞保持末尾。
 Value* arraySort(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
     Value* obj = toObject(ctx, self, "sort");
@@ -1119,46 +1161,9 @@ Value* arraySort(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
     Value* failure = nullptr;
     auto compare = [&](Value* x, Value* y) -> bool {
         if (failed) return false;
-        bool xUndef = x->type()->kind() == TypeKind::Undefined;
-        bool yUndef = y->type()->kind() == TypeKind::Undefined;
-        if (xUndef || yUndef) {
-            if (xUndef && yUndef) return false;
-            return !xUndef;  // 非 undefined 排在 undefined 前
-        }
-        if (comparator != nullptr) {
-            Value* args[2] = {x, y};
-            Value* r = ctx->call(comparator, ctx->createUndefined(), 2, args);
-            if (detail::isErrorValue(r)) {
-                failed = true;
-                failure = r;
-                return false;
-            }
-            PinGuard pinR(r);
-            Value* n = detail::toNumberValue(ctx, r);
-            if (detail::isErrorValue(n)) {
-                failed = true;
-                failure = n;
-                return false;
-            }
-            double d = static_cast<NumberData*>(n->data())->value;
-            if (std::isnan(d) || d == 0.0) return false;
-            return d < 0.0;
-        }
-        Value* xs = detail::toStringValue(ctx, x);
-        if (detail::isErrorValue(xs)) {
-            failed = true;
-            failure = xs;
-            return false;
-        }
-        PinGuard pinXs(xs);
-        Value* ys = detail::toStringValue(ctx, y);
-        if (detail::isErrorValue(ys)) {
-            failed = true;
-            failure = ys;
-            return false;
-        }
-        return toUtf16(detail::valueToString(xs)) <
-               toUtf16(detail::valueToString(ys));
+        bool less = sortCompare(ctx, comparator, x, y, failure);
+        if (failure != nullptr) failed = true;
+        return less;
     };
     std::stable_sort(values.begin(), values.end(), compare);
     if (failed) return failure;
@@ -1177,6 +1182,190 @@ Value* arraySort(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
         if (Value* err = deletePropertyOrThrow(ctx, obj, indexKey(ctx, k))) return err;
     }
     return obj;
+}
+
+// —— change-array-by-copy（ES2024 §23.1.3.33-.39）——
+// 均先缓存 LengthOfArrayLike，再 ArrayCreate(len)（>2^32-1 抛 RangeError）。
+
+// toReversed()：逐索引 Get（空洞读作 undefined），全部写成自有属性。
+Value* arrayToReversed(IContext* ctx, Value* self, size_t /*argc*/,
+                       Value* /*argv*/[]) {
+    Value* obj = toObject(ctx, self, "toReversed");
+    if (detail::isErrorValue(obj)) return obj;
+    PinGuard pinObj(obj);
+    double len = 0.0;
+    if (Value* err = lengthOfArrayLikeFull(ctx, obj, len)) return err;
+    Value* result = arrayCreateLength(ctx, len);
+    if (detail::isErrorValue(result)) return result;
+    PinGuard pinResult(result);
+
+    for (double k = 0.0; k < len; k += 1.0) {
+        Value* fromKey = indexKeyFromDouble(ctx, len - 1.0 - k);
+        PinGuard pinFromKey(fromKey);
+        Value* value = ctx->getProperty(obj, fromKey);
+        if (detail::isErrorValue(value)) return value;
+        PinGuard pinValue(value);
+        Value* toKey = indexKeyFromDouble(ctx, k);
+        PinGuard pinToKey(toKey);
+        if (Value* err = createData(ctx, result, toKey, value)) return err;
+    }
+    return result;
+}
+
+// toSorted(comparefn)：逐索引 Get（空洞读作 undefined），排序后全部写成自有属性。
+Value* arrayToSorted(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
+    Value* comparator = nullptr;
+    if (argc > 0 && argv[0]->type()->kind() != TypeKind::Undefined) {
+        if (!detail::isCallable(argv[0])) {
+            return detail::typeError(ctx, "The comparison function must be callable");
+        }
+        comparator = argv[0];
+    }
+    Value* obj = toObject(ctx, self, "toSorted");
+    if (detail::isErrorValue(obj)) return obj;
+    PinGuard pinObj(obj);
+    double lenD = 0.0;
+    if (Value* err = lengthOfArrayLikeFull(ctx, obj, lenD)) return err;
+    Value* result = arrayCreateLength(ctx, lenD);
+    if (detail::isErrorValue(result)) return result;
+    PinGuard pinResult(result);
+
+    const size_t len = static_cast<size_t>(lenD);
+    std::vector<Value*> values;
+    values.reserve(len);
+    std::vector<PinGuard> valuePins(len);
+    for (size_t k = 0; k < len; ++k) {
+        Value* key = indexKey(ctx, static_cast<uint32_t>(k));
+        PinGuard pinKey(key);
+        Value* value = ctx->getProperty(obj, key);
+        if (detail::isErrorValue(value)) return value;
+        valuePins[values.size()].reset(value);
+        values.push_back(value);
+    }
+
+    bool failed = false;
+    Value* failure = nullptr;
+    auto compare = [&](Value* x, Value* y) -> bool {
+        if (failed) return false;
+        bool less = sortCompare(ctx, comparator, x, y, failure);
+        if (failure != nullptr) failed = true;
+        return less;
+    };
+    std::stable_sort(values.begin(), values.end(), compare);
+    if (failed) return failure;
+
+    for (size_t k = 0; k < len; ++k) {
+        Value* key = indexKey(ctx, static_cast<uint32_t>(k));
+        PinGuard pinKey(key);
+        if (Value* err = createData(ctx, result, key, values[k])) return err;
+    }
+    return result;
+}
+
+// toSpliced(start, deleteCount, ...items)：逐索引 Get，空洞读作 undefined。
+Value* arrayToSpliced(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
+    Value* obj = toObject(ctx, self, "toSpliced");
+    if (detail::isErrorValue(obj)) return obj;
+    PinGuard pinObj(obj);
+    double len = 0.0;
+    if (Value* err = lengthOfArrayLikeFull(ctx, obj, len)) return err;
+
+    Value* err = nullptr;
+    double relativeStart = 0.0;
+    if (argc > 0) {
+        relativeStart = toIntegerOrInfinity(ctx, argv[0], err);
+        if (err != nullptr) return err;
+    }
+    const double actualStart = clampIndexDouble(relativeStart, len);
+    const double insertCount = argc > 2 ? static_cast<double>(argc - 2) : 0.0;
+
+    double actualDeleteCount = 0.0;
+    if (argc == 0) {
+        actualDeleteCount = 0.0;
+    } else if (argc == 1) {
+        actualDeleteCount = len - actualStart;
+    } else {
+        const double dc = toIntegerOrInfinity(ctx, argv[1], err);
+        if (err != nullptr) return err;
+        const double remaining = len - actualStart;
+        actualDeleteCount = dc < 0.0 ? 0.0 : (dc > remaining ? remaining : dc);
+    }
+
+    constexpr double kMaxSafeInteger = 9007199254740991.0;
+    const double newLen = len + insertCount - actualDeleteCount;
+    if (newLen > kMaxSafeInteger) {
+        return detail::typeError(ctx, "Array length exceeds 2^53 - 1");
+    }
+    Value* result = arrayCreateLength(ctx, newLen);
+    if (detail::isErrorValue(result)) return result;
+    PinGuard pinResult(result);
+
+    double i = 0.0;
+    for (; i < actualStart; i += 1.0) {
+        Value* fromKey = indexKeyFromDouble(ctx, i);
+        PinGuard pinFromKey(fromKey);
+        Value* value = ctx->getProperty(obj, fromKey);
+        if (detail::isErrorValue(value)) return value;
+        PinGuard pinValue(value);
+        Value* toKey = indexKeyFromDouble(ctx, i);
+        PinGuard pinToKey(toKey);
+        if (Value* e = createData(ctx, result, toKey, value)) return e;
+    }
+    for (size_t j = 2; j < argc; ++j) {
+        Value* toKey = indexKeyFromDouble(ctx, i);
+        PinGuard pinToKey(toKey);
+        if (Value* e = createData(ctx, result, toKey, argv[j])) return e;
+        i += 1.0;
+    }
+    double from = actualStart + actualDeleteCount;
+    for (; i < newLen; i += 1.0, from += 1.0) {
+        Value* fromKey = indexKeyFromDouble(ctx, from);
+        PinGuard pinFromKey(fromKey);
+        Value* value = ctx->getProperty(obj, fromKey);
+        if (detail::isErrorValue(value)) return value;
+        PinGuard pinValue(value);
+        Value* toKey = indexKeyFromDouble(ctx, i);
+        PinGuard pinToKey(toKey);
+        if (Value* e = createData(ctx, result, toKey, value)) return e;
+    }
+    return result;
+}
+
+// with(index, value)：替换位置不读取原值。
+Value* arrayWith(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
+    Value* obj = toObject(ctx, self, "with");
+    if (detail::isErrorValue(obj)) return obj;
+    PinGuard pinObj(obj);
+    double len = 0.0;
+    if (Value* err = lengthOfArrayLikeFull(ctx, obj, len)) return err;
+
+    Value* err = nullptr;
+    const double relativeIndex =
+        argc > 0 ? toIntegerOrInfinity(ctx, argv[0], err) : 0.0;
+    if (err != nullptr) return err;
+    const double actualIndex =
+        relativeIndex >= 0.0 ? relativeIndex : len + relativeIndex;
+    if (actualIndex >= len || actualIndex < 0.0) {
+        return detail::rangeError(ctx, "Invalid index");
+    }
+    Value* value = argc > 1 ? argv[1] : ctx->createUndefined();
+
+    Value* result = arrayCreateLength(ctx, len);
+    if (detail::isErrorValue(result)) return result;
+    PinGuard pinResult(result);
+    for (double k = 0.0; k < len; k += 1.0) {
+        Value* key = indexKeyFromDouble(ctx, k);
+        PinGuard pinKey(key);
+        Value* fromValue = value;
+        PinGuard pinFrom;
+        if (k != actualIndex) {
+            fromValue = ctx->getProperty(obj, key);
+            if (detail::isErrorValue(fromValue)) return fromValue;
+            pinFrom.reset(fromValue);
+        }
+        if (Value* e = createData(ctx, result, key, fromValue)) return e;
+    }
+    return result;
 }
 
 // flat(depth) / flatMap(callback)（ES2024 §23.1.3.11 / §23.1.3.12）
@@ -1914,6 +2103,15 @@ bool registerArrayBuiltins(IContext* ctx) {
         return false;
     }
     if (!defineMethod(ctx, arrayProto, "at", arrayAt, 0, false, 1)) return false;
+
+    // change-array-by-copy：返回新数组，不修改原数组。
+    if (!defineMethod(ctx, arrayProto, "toReversed", arrayToReversed, 0, false, 0))
+        return false;
+    if (!defineMethod(ctx, arrayProto, "toSorted", arrayToSorted, 0, false, 1))
+        return false;
+    if (!defineMethod(ctx, arrayProto, "toSpliced", arrayToSpliced, 0, false, 2))
+        return false;
+    if (!defineMethod(ctx, arrayProto, "with", arrayWith, 0, false, 2)) return false;
 
     // 迭代器。
     if (!defineMethod(ctx, arrayProto, "keys", arrayKeys, 0, false, 0)) return false;

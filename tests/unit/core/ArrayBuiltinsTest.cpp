@@ -63,6 +63,20 @@ Value* callMethod(IContext* ctx, Value* arr, const char* name, size_t argc, Valu
     return ctx->call(fn, arr, argc, argv);
 }
 
+Value* makeNumberArray(IContext* ctx, std::initializer_list<double> values) {
+    Value* arr = ctx->createArray();
+    auto* d = static_cast<ArrayData*>(arr->data());
+    uint32_t i = 0;
+    for (double v : values) d->setElement(i++, ctx->createNumber(v));
+    return arr;
+}
+
+Value* descendingCompare(IContext* ctx, Value*, size_t argc, Value* argv[]) {
+    double a = argc > 0 ? numOf(argv[0]) : 0.0;
+    double b = argc > 1 ? numOf(argv[1]) : 0.0;
+    return ctx->createNumber(b - a);
+}
+
 }  // namespace
 
 // ===== 原型与构造函数 =====
@@ -827,6 +841,81 @@ TEST(ArrayBuiltinsTest, FromAsyncResolvesArrayLike) {
     EXPECT_DOUBLE_EQ(numOf(out->elementAt(0)), 1.0);
     EXPECT_DOUBLE_EQ(numOf(out->elementAt(1)), 2.0);
     EXPECT_DOUBLE_EQ(numOf(out->elementAt(2)), 3.0);
+}
+
+// ===== change-array-by-copy =====
+
+TEST(ArrayBuiltinsTest, ToReversedReturnsNewArray) {
+    auto alloc = createMallocAllocator();
+    NullSink sink;
+    Console console(&sink);
+    auto ctx = createContext(alloc.get(), &console);
+
+    Value* arr = makeNumberArray(ctx.get(), {1, 2, 3});
+    Value* out = callMethod(ctx.get(), arr, "toReversed", 0, nullptr);
+    ASSERT_EQ(out->type()->kind(), TypeKind::Array);
+    ASSERT_EQ(dataOf(out)->length(), 3u);
+    EXPECT_DOUBLE_EQ(numOf(dataOf(out)->elementAt(0)), 3.0);
+    EXPECT_DOUBLE_EQ(numOf(dataOf(out)->elementAt(1)), 2.0);
+    EXPECT_DOUBLE_EQ(numOf(dataOf(out)->elementAt(2)), 1.0);
+    // 原数组不变
+    EXPECT_DOUBLE_EQ(numOf(dataOf(arr)->elementAt(0)), 1.0);
+}
+
+TEST(ArrayBuiltinsTest, ToSortedReturnsSortedCopy) {
+    auto alloc = createMallocAllocator();
+    NullSink sink;
+    Console console(&sink);
+    auto ctx = createContext(alloc.get(), &console);
+
+    Value* arr = makeNumberArray(ctx.get(), {3, 1, 2});
+    Value* out = callMethod(ctx.get(), arr, "toSorted", 0, nullptr);
+    ASSERT_EQ(dataOf(out)->length(), 3u);
+    EXPECT_DOUBLE_EQ(numOf(dataOf(out)->elementAt(0)), 1.0);
+    EXPECT_DOUBLE_EQ(numOf(dataOf(out)->elementAt(1)), 2.0);
+    EXPECT_DOUBLE_EQ(numOf(dataOf(out)->elementAt(2)), 3.0);
+    EXPECT_DOUBLE_EQ(numOf(dataOf(arr)->elementAt(0)), 3.0);
+
+    Value* cmp = ctx->createNativeFunction(descendingCompare, 2);
+    Value* args[1] = {cmp};
+    Value* desc = callMethod(ctx.get(), arr, "toSorted", 1, args);
+    EXPECT_DOUBLE_EQ(numOf(dataOf(desc)->elementAt(0)), 3.0);
+    EXPECT_DOUBLE_EQ(numOf(dataOf(desc)->elementAt(2)), 1.0);
+}
+
+TEST(ArrayBuiltinsTest, ToSplicedRemovesAndInserts) {
+    auto alloc = createMallocAllocator();
+    NullSink sink;
+    Console console(&sink);
+    auto ctx = createContext(alloc.get(), &console);
+
+    Value* arr = makeNumberArray(ctx.get(), {1, 2, 3, 4});
+    Value* args[3] = {ctx->createNumber(1), ctx->createNumber(2),
+                      ctx->createNumber(9)};
+    Value* out = callMethod(ctx.get(), arr, "toSpliced", 3, args);
+    ASSERT_EQ(dataOf(out)->length(), 3u);
+    EXPECT_DOUBLE_EQ(numOf(dataOf(out)->elementAt(0)), 1.0);
+    EXPECT_DOUBLE_EQ(numOf(dataOf(out)->elementAt(1)), 9.0);
+    EXPECT_DOUBLE_EQ(numOf(dataOf(out)->elementAt(2)), 4.0);
+    EXPECT_EQ(dataOf(arr)->length(), 4u);
+}
+
+TEST(ArrayBuiltinsTest, WithReplacesAndValidatesIndex) {
+    auto alloc = createMallocAllocator();
+    NullSink sink;
+    Console console(&sink);
+    auto ctx = createContext(alloc.get(), &console);
+
+    Value* arr = makeNumberArray(ctx.get(), {1, 2, 3});
+    Value* args[2] = {ctx->createNumber(-1), ctx->createNumber(9)};
+    Value* out = callMethod(ctx.get(), arr, "with", 2, args);
+    ASSERT_EQ(dataOf(out)->length(), 3u);
+    EXPECT_DOUBLE_EQ(numOf(dataOf(out)->elementAt(2)), 9.0);
+    EXPECT_DOUBLE_EQ(numOf(dataOf(arr)->elementAt(2)), 3.0);
+
+    Value* bad[2] = {ctx->createNumber(3), ctx->createNumber(9)};
+    Value* r = callMethod(ctx.get(), arr, "with", 2, bad);
+    EXPECT_EQ(r->type()->kind(), TypeKind::Exception);
 }
 
 TEST(ArrayBuiltinsTest, FromAsyncAppliesMapFnAndRejectsOnThrow) {
