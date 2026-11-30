@@ -13,6 +13,7 @@
 #include "core/types/BigInt.h"
 #include "core/types/Boolean.h"
 #include "core/types/Collection.h"
+#include "core/types/FinalizationRegistry.h"
 #include "core/types/WeakRef.h"
 #include "core/types/Date.h"
 #include "core/types/ArrayBuffer.h"
@@ -149,6 +150,11 @@ IType* getCollectionType() {
 
 IType* getWeakRefType() {
     static WeakRefType inst;
+    return &inst;
+}
+
+IType* getFinalizationRegistryType() {
+    static FinalizationRegistryType inst;
     return &inst;
 }
 
@@ -311,6 +317,8 @@ IType* getTypeByKind(TypeKind k) {
         case TypeKind::IteratorHelper:   return getIteratorHelperType();
         case TypeKind::Collection:       return getCollectionType();
         case TypeKind::WeakRef:          return getWeakRefType();
+        case TypeKind::FinalizationRegistry:
+            return getFinalizationRegistryType();
         case TypeKind::CollectionIterator: return getCollectionIteratorType();
         case TypeKind::Date:             return getDateType();
         case TypeKind::ArrayBuffer:      return getArrayBufferType();

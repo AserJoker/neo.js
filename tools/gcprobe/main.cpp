@@ -143,6 +143,7 @@ const char* typeKindName(TypeKind kind) {
         case TypeKind::MessagePort: return "MessagePort";
         case TypeKind::SharedArrayBuffer: return "SharedArrayBuffer";
         case TypeKind::WeakRef: return "WeakRef";
+        case TypeKind::FinalizationRegistry: return "FinalizationRegistry";
     }
     return "Unknown";
 }

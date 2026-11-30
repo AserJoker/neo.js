@@ -708,6 +708,13 @@ public:
     // setWeakRefPrototype: bootstrap 专用。
     virtual void setWeakRefPrototype(Value* proto) = 0;
 
+    // createFinalizationRegistry: 创建 FinalizationRegistry 对象
+    // （ES2024 §26.2.1.1），原型为 %FinalizationRegistry.prototype%。
+    virtual Value* createFinalizationRegistry(
+        Value* cleanupCallback, std::string_view bindName = {}) = 0;
+    // setFinalizationRegistryPrototype: bootstrap 专用。
+    virtual void setFinalizationRegistryPrototype(Value* proto) = 0;
+
     // createCollectionIterator: 创建集合迭代器（§24.1.5.1 / §24.2.5.1）。
     // 按 collection 的 CollectionKind 自动挂 %MapIteratorPrototype% 或
     // %SetIteratorPrototype%。

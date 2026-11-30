@@ -177,6 +177,10 @@ enum class TypeKind : uint8_t {
     // WeakRef（ES2024 §26.1）：普通对象 + [[Target]] 内部槽。
     // 当前以强引用保存 target（未接入弱引用 GC），仅实现可观察的 JS 语义。
     WeakRef,
+    // FinalizationRegistry（ES2024 §26.2）：普通对象 + [[CleanupCallback]] 与
+    // [[Cells]]。当前以强引用保存 cell，未接入清理回调调度，仅实现可观察的
+    // register/unregister 语义。
+    FinalizationRegistry,
 };
 
 // Value 的 meta：抽象接口，每种 JS 类型一个实现类（单例）。
@@ -357,6 +361,7 @@ IType* getIteratorWrapperType();
 IType* getIteratorHelperType();
 IType* getCollectionType();
 IType* getWeakRefType();
+IType* getFinalizationRegistryType();
 IType* getCollectionIteratorType();
 IType* getDateType();
 IType* getArrayBufferType();

@@ -50,9 +50,9 @@ public:
     virtual void visitRoots(IGCVisitor* visitor) = 0;
 };
 
-// TypeKind 的枚举项数（不含哨兵；新增类型时需同步 WeakRef 之后的末尾项）。
+// TypeKind 的枚举项数（不含哨兵；新增类型时需同步末尾项）。
 inline constexpr std::size_t kTypeKindCount =
-    static_cast<std::size_t>(TypeKind::WeakRef) + 1;
+    static_cast<std::size_t>(TypeKind::FinalizationRegistry) + 1;
 
 // 诊断统计（P0 GC 重构评估用，只读）。计数器常开，单次分配仅一次自增。
 struct GCStats {

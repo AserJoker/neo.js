@@ -1316,6 +1316,502 @@ bool registerCtor(IContext* ctx, const KindInfo& info, NativeFn construct,
     return true;
 }
 
+// —— Uint8Array base64 / hex（proposal-arraybuffer-base64）——
+
+// GetOptionsObject（§9.1.1）：undefined → 新建空对象；Object → 原样；否则 TypeError。
+Value* getOptionsObject(IContext* ctx, Value* options, Value*& out) {
+    if (options == nullptr || options->type()->kind() == TypeKind::Undefined) {
+        out = ctx->createObject();
+        return out == ctx->oomValue() ? out : nullptr;
+    }
+    if (!detail::isObjectKind(options->type()->kind())) {
+        return detail::typeError(ctx, "options must be an object or undefined");
+    }
+    out = options;
+    return nullptr;
+}
+
+// GetOption（枚举字符串）：undefined → 默认值；非 String 或不在枚举内 → TypeError。
+Value* getOptionEnum(IContext* ctx, Value* options, const char* name,
+                     const char* const* allowed, size_t allowedCount,
+                     const char* defaultValue, std::string& out) {
+    Value* v = ctx->getProperty(options, name);
+    if (detail::isErrorValue(v)) return v;
+    if (v->type()->kind() == TypeKind::Undefined) {
+        out = defaultValue;
+        return nullptr;
+    }
+    if (v->type()->kind() != TypeKind::String) {
+        return detail::typeError(
+            ctx, std::string("options.") + name + " must be a string");
+    }
+    const std::string& s = static_cast<StringData*>(v->data())->value;
+    for (size_t i = 0; i < allowedCount; ++i) {
+        if (s == allowed[i]) {
+            out = s;
+            return nullptr;
+        }
+    }
+    return detail::typeError(ctx,
+                             std::string("invalid value for options.") + name);
+}
+
+// GetOption（布尔）：undefined → 默认值；非 Boolean → TypeError。
+Value* getOptionBool(IContext* ctx, Value* options, const char* name,
+                     bool defaultValue, bool& out) {
+    Value* v = ctx->getProperty(options, name);
+    if (detail::isErrorValue(v)) return v;
+    if (v->type()->kind() == TypeKind::Undefined) {
+        out = defaultValue;
+        return nullptr;
+    }
+    // 该提案的布尔选项按 ToBoolean 读取（0/1 等亦可）。
+    out = ctx->toBoolean(v);
+    return nullptr;
+}
+
+Value* makeUint8ArrayFromBytes(IContext* ctx,
+                               const std::vector<uint8_t>& bytes) {
+    Value* result = makeTypedArray(ctx, TypedArrayKind::Uint8, bytes.size());
+    if (detail::isErrorValue(result)) return result;
+    TypedArrayData* d = asTypedArray(result);
+    ArrayBufferData* buf = asArrayBuffer(d->buffer);
+    if (buf != nullptr && !bytes.empty()) {
+        std::memcpy(buf->data() + d->byteOffset, bytes.data(), bytes.size());
+    }
+    return result;
+}
+
+int hexValue(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+bool isAsciiWhitespace(char c) {
+    return c == 0x09 || c == 0x0A || c == 0x0C || c == 0x0D || c == 0x20;
+}
+
+int base64Value(char c, bool url) {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (url) {
+        if (c == '-') return 62;
+        if (c == '_') return 63;
+    } else {
+        if (c == '+') return 62;
+        if (c == '/') return 63;
+    }
+    return -1;
+}
+
+// FromBase64（proposal §?）。lastChunk：0=loose，1=strict，2=stop-before-partial。
+Value* decodeBase64(IContext* ctx, const std::string& input, bool url,
+                    int lastChunk, std::vector<uint8_t>& out) {
+    auto syntax = [&]() {
+        return detail::errorOf(ctx, ErrorKind::SyntaxError, "invalid base64");
+    };
+    int chunk[4] = {0, 0, 0, 0};
+    int chunkLength = 0;
+    int padSeen = 0;
+    bool paddedComplete = false;
+    auto emit2 = [&]() {
+        out.push_back(static_cast<uint8_t>((chunk[0] << 2) | (chunk[1] >> 4)));
+    };
+    auto emit3 = [&]() {
+        out.push_back(static_cast<uint8_t>((chunk[0] << 2) | (chunk[1] >> 4)));
+        out.push_back(
+            static_cast<uint8_t>(((chunk[1] & 0x0F) << 4) | (chunk[2] >> 2)));
+    };
+
+    for (char c : input) {
+        if (isAsciiWhitespace(c)) continue;
+        if (paddedComplete) return syntax();
+        if (c == '=') {
+            // 填充前至少要有 2 个数据字符。
+            if (chunkLength < 2) return syntax();
+            ++padSeen;
+            if (chunkLength + padSeen > 4) return syntax();
+            if (chunkLength + padSeen == 4) {
+                if (chunkLength == 2) {
+                    if (lastChunk == 1 && (chunk[1] & 0x0F) != 0) return syntax();
+                    emit2();
+                } else {
+                    if (lastChunk == 1 && (chunk[2] & 0x03) != 0) return syntax();
+                    emit3();
+                }
+                chunkLength = 0;
+                padSeen = 0;
+                paddedComplete = true;
+            }
+            continue;
+        }
+        int v = base64Value(c, url);
+        if (v < 0) return syntax();
+        chunk[chunkLength++] = v;
+        if (chunkLength == 4) {
+            out.push_back(static_cast<uint8_t>((chunk[0] << 2) | (chunk[1] >> 4)));
+            out.push_back(static_cast<uint8_t>(
+                ((chunk[1] & 0x0F) << 4) | (chunk[2] >> 2)));
+            out.push_back(static_cast<uint8_t>(
+                ((chunk[2] & 0x03) << 6) | chunk[3]));
+            chunkLength = 0;
+        }
+    }
+    if (paddedComplete) return nullptr;
+    if (padSeen > 0) {
+        // 填充未完成：stop-before-partial 丢弃，其余 SyntaxError。
+        if (lastChunk == 2) return nullptr;
+        return syntax();
+    }
+    if (chunkLength == 0) return nullptr;
+    if (lastChunk == 2) return nullptr;
+    // strict 要求末块完整（带填充），无填充的部分块一律非法。
+    if (lastChunk == 1) return syntax();
+    if (chunkLength == 1) return syntax();
+    if (chunkLength == 2) {
+        emit2();
+    } else {
+        emit3();
+    }
+    return nullptr;
+}
+
+std::string encodeBase64(const uint8_t* data, size_t len, bool url,
+                         bool omitPadding) {
+    const char* table =
+        url ? "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+            : "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve((len + 2) / 3 * 4);
+    size_t i = 0;
+    for (; i + 3 <= len; i += 3) {
+        const uint32_t n = (static_cast<uint32_t>(data[i]) << 16) |
+                           (static_cast<uint32_t>(data[i + 1]) << 8) | data[i + 2];
+        out += table[(n >> 18) & 63];
+        out += table[(n >> 12) & 63];
+        out += table[(n >> 6) & 63];
+        out += table[n & 63];
+    }
+    const size_t rem = len - i;
+    if (rem == 1) {
+        const uint32_t n = static_cast<uint32_t>(data[i]) << 16;
+        out += table[(n >> 18) & 63];
+        out += table[(n >> 12) & 63];
+        if (!omitPadding) out += "==";
+    } else if (rem == 2) {
+        const uint32_t n = (static_cast<uint32_t>(data[i]) << 16) |
+                           (static_cast<uint32_t>(data[i + 1]) << 8);
+        out += table[(n >> 18) & 63];
+        out += table[(n >> 12) & 63];
+        out += table[(n >> 6) & 63];
+        if (!omitPadding) out += '=';
+    }
+    return out;
+}
+
+Value* uint8ArrayFromHex(IContext* ctx, Value* /*self*/, size_t argc,
+                         Value* argv[]) {
+    if (argc < 1 || argv[0]->type()->kind() != TypeKind::String) {
+        return detail::typeError(ctx, "Uint8Array.fromHex requires a string");
+    }
+    const std::string& s = static_cast<StringData*>(argv[0]->data())->value;
+    if (s.size() % 2 != 0) {
+        return detail::errorOf(ctx, ErrorKind::SyntaxError,
+                               "invalid hex string");
+    }
+    std::vector<uint8_t> bytes;
+    bytes.reserve(s.size() / 2);
+    for (size_t i = 0; i < s.size(); i += 2) {
+        const int hi = hexValue(s[i]);
+        const int lo = hexValue(s[i + 1]);
+        if (hi < 0 || lo < 0) {
+            return detail::errorOf(ctx, ErrorKind::SyntaxError,
+                                   "invalid hex string");
+        }
+        bytes.push_back(static_cast<uint8_t>((hi << 4) | lo));
+    }
+    return makeUint8ArrayFromBytes(ctx, bytes);
+}
+
+Value* uint8ArrayFromBase64(IContext* ctx, Value* /*self*/, size_t argc,
+                            Value* argv[]) {
+    if (argc < 1 || argv[0]->type()->kind() != TypeKind::String) {
+        return detail::typeError(ctx, "Uint8Array.fromBase64 requires a string");
+    }
+    PinGuard pinString(argv[0]);
+    Value* options = nullptr;
+    if (Value* err = getOptionsObject(ctx, argc > 1 ? argv[1] : nullptr, options)) {
+        return err;
+    }
+    PinGuard pinOptions(options);
+    static const char* const kAlphabets[] = {"base64", "base64url"};
+    std::string alphabet;
+    if (Value* err = getOptionEnum(ctx, options, "alphabet", kAlphabets, 2,
+                                   "base64", alphabet)) {
+        return err;
+    }
+    static const char* const kLastChunk[] = {"loose", "strict",
+                                             "stop-before-partial"};
+    std::string lastChunk;
+    if (Value* err = getOptionEnum(ctx, options, "lastChunkHandling", kLastChunk,
+                                   3, "loose", lastChunk)) {
+        return err;
+    }
+    const int mode = lastChunk == "loose" ? 0 : lastChunk == "strict" ? 1 : 2;
+    std::vector<uint8_t> bytes;
+    if (Value* err = decodeBase64(ctx,
+                                  static_cast<StringData*>(argv[0]->data())->value,
+                                  alphabet == "base64url", mode, bytes)) {
+        return err;
+    }
+    return makeUint8ArrayFromBytes(ctx, bytes);
+}
+
+// setFromBase64/setFromHex 返回的 { read, written } 结果对象。
+Value* makeSetResult(IContext* ctx, size_t read, size_t written) {
+    Value* result = ctx->createObject();
+    if (result == ctx->oomValue()) return result;
+    PinGuard pinResult(result);
+    Value* readValue = ctx->createNumber(static_cast<double>(read));
+    if (readValue == ctx->oomValue()) return readValue;
+    PinGuard pinRead(readValue);
+    Value* r = ctx->defineProperty(result, "read", readValue, true, true, true);
+    if (detail::isErrorValue(r)) return r;
+    Value* writtenValue = ctx->createNumber(static_cast<double>(written));
+    if (writtenValue == ctx->oomValue()) return writtenValue;
+    PinGuard pinWritten(writtenValue);
+    r = ctx->defineProperty(result, "written", writtenValue, true, true, true);
+    if (detail::isErrorValue(r)) return r;
+    return result;
+}
+
+Value* uint8ArraySetFromHex(IContext* ctx, Value* self, size_t argc,
+                            Value* argv[]) {
+    TypedArrayData* d = asTypedArray(self);
+    if (d == nullptr || d->kind != TypedArrayKind::Uint8) {
+        return detail::typeError(
+            ctx,
+            "Uint8Array.prototype.setFromHex called on incompatible receiver");
+    }
+    if (argc < 1 || argv[0]->type()->kind() != TypeKind::String) {
+        return detail::typeError(ctx, "Uint8Array.setFromHex requires a string");
+    }
+    ArrayBufferData* buf = asArrayBuffer(d->buffer);
+    if (buf == nullptr || buf->detached) {
+        return detail::typeError(ctx, "Uint8Array buffer is detached");
+    }
+    const std::string& s = static_cast<StringData*>(argv[0]->data())->value;
+    if (s.size() % 2 != 0) {
+        return detail::errorOf(ctx, ErrorKind::SyntaxError,
+                               "invalid hex string");
+    }
+    uint8_t* out = buf->data() + d->byteOffset;
+    size_t read = 0;
+    size_t written = 0;
+    for (size_t i = 0; i < s.size(); i += 2) {
+        if (written == d->length) break;
+        const int hi = hexValue(s[i]);
+        const int lo = hexValue(s[i + 1]);
+        if (hi < 0 || lo < 0) {
+            return detail::errorOf(ctx, ErrorKind::SyntaxError,
+                                   "invalid hex string");
+        }
+        out[written++] = static_cast<uint8_t>((hi << 4) | lo);
+        read += 2;
+    }
+    return makeSetResult(ctx, read, written);
+}
+
+Value* uint8ArraySetFromBase64(IContext* ctx, Value* self, size_t argc,
+                               Value* argv[]) {
+    TypedArrayData* d = asTypedArray(self);
+    if (d == nullptr || d->kind != TypedArrayKind::Uint8) {
+        return detail::typeError(
+            ctx,
+            "Uint8Array.prototype.setFromBase64 called on incompatible "
+            "receiver");
+    }
+    if (argc < 1 || argv[0]->type()->kind() != TypeKind::String) {
+        return detail::typeError(ctx,
+                                 "Uint8Array.setFromBase64 requires a string");
+    }
+    PinGuard pinString(argv[0]);
+    Value* options = nullptr;
+    if (Value* err = getOptionsObject(ctx, argc > 1 ? argv[1] : nullptr, options)) {
+        return err;
+    }
+    PinGuard pinOptions(options);
+    static const char* const kAlphabets[] = {"base64", "base64url"};
+    std::string alphabet;
+    if (Value* err = getOptionEnum(ctx, options, "alphabet", kAlphabets, 2,
+                                   "base64", alphabet)) {
+        return err;
+    }
+    static const char* const kLastChunk[] = {"loose", "strict",
+                                             "stop-before-partial"};
+    std::string lastChunk;
+    if (Value* err = getOptionEnum(ctx, options, "lastChunkHandling", kLastChunk,
+                                   3, "loose", lastChunk)) {
+        return err;
+    }
+    const int mode = lastChunk == "loose" ? 0 : lastChunk == "strict" ? 1 : 2;
+    const bool url = alphabet == "base64url";
+
+    // options 读取期间可能分离缓冲区，故在此重新校验。
+    ArrayBufferData* buf = asArrayBuffer(d->buffer);
+    if (buf == nullptr || buf->detached) {
+        return detail::typeError(ctx, "Uint8Array buffer is detached");
+    }
+    const std::string& s = static_cast<StringData*>(argv[0]->data())->value;
+    uint8_t* out = buf->data() + d->byteOffset;
+    const size_t capacity = d->length;
+
+    auto syntax = [&]() {
+        return detail::errorOf(ctx, ErrorKind::SyntaxError, "invalid base64");
+    };
+    size_t read = 0;
+    size_t written = 0;
+    int chunk[4] = {0, 0, 0, 0};
+    int chunkLength = 0;
+    int padSeen = 0;
+    bool paddedComplete = false;
+
+    // 把当前 chunk 的 nbytes 写入目标；放不下则返回 false（停止）。
+    auto commit = [&](int nbytes, size_t at) -> bool {
+        if (written + static_cast<size_t>(nbytes) > capacity) return false;
+        if (nbytes >= 1) {
+            out[written++] =
+                static_cast<uint8_t>((chunk[0] << 2) | (chunk[1] >> 4));
+        }
+        if (nbytes >= 2) {
+            out[written++] = static_cast<uint8_t>(
+                ((chunk[1] & 0x0F) << 4) | (chunk[2] >> 2));
+        }
+        if (nbytes >= 3) {
+            out[written++] = static_cast<uint8_t>(
+                ((chunk[2] & 0x03) << 6) | chunk[3]);
+        }
+        read = at;
+        return true;
+    };
+
+    size_t i = 0;
+    while (i < s.size()) {
+        if (written == capacity) break;
+        const char c = s[i];
+        ++i;
+        if (isAsciiWhitespace(c)) {
+            if (chunkLength == 0) read = i;
+            continue;
+        }
+        if (paddedComplete) return syntax();
+        if (padSeen > 0) {
+            if (c != '=') return syntax();  // 填充后出现数据
+            ++padSeen;
+            if (padSeen > 4 - chunkLength) return syntax();
+            continue;
+        }
+        if (c == '=') {
+            if (chunkLength < 2) return syntax();
+            padSeen = 1;
+            if (padSeen > 4 - chunkLength) return syntax();
+            continue;
+        }
+        const int v = base64Value(c, url);
+        if (v < 0) return syntax();
+        chunk[chunkLength++] = v;
+        if (chunkLength == 4) {
+            if (!commit(3, i)) return makeSetResult(ctx, read, written);
+            chunkLength = 0;
+        }
+    }
+
+    if (padSeen > 0) {
+        if (padSeen != 4 - chunkLength) {
+            // 填充未完成：stop-before-partial 丢弃，其余 SyntaxError。
+            if (mode == 2) return makeSetResult(ctx, read, written);
+            return syntax();
+        }
+        if (mode == 1 && chunkLength == 2 && (chunk[1] & 0x0F) != 0) {
+            return syntax();
+        }
+        if (mode == 1 && chunkLength == 3 && (chunk[2] & 0x03) != 0) {
+            return syntax();
+        }
+        if (!commit(chunkLength - 1, s.size())) {
+            return makeSetResult(ctx, read, written);
+        }
+    } else if (chunkLength > 0) {
+        if (mode == 2) return makeSetResult(ctx, read, written);
+        if (mode == 1) return syntax();
+        if (chunkLength == 1) return syntax();
+        if (!commit(chunkLength - 1, s.size())) {
+            return makeSetResult(ctx, read, written);
+        }
+    }
+    return makeSetResult(ctx, read, written);
+}
+
+Value* uint8ArrayToHex(IContext* ctx, Value* self, size_t /*argc*/,
+                       Value* /*argv*/[]) {
+    TypedArrayData* d = asTypedArray(self);
+    if (d == nullptr || d->kind != TypedArrayKind::Uint8) {
+        return detail::typeError(
+            ctx, "Uint8Array.prototype.toHex called on incompatible receiver");
+    }
+    ArrayBufferData* buf = asArrayBuffer(d->buffer);
+    if (buf == nullptr || buf->detached) {
+        return detail::typeError(ctx, "Uint8Array buffer is detached");
+    }
+    static const char* kHex = "0123456789abcdef";
+    const uint8_t* p = buf->data() + d->byteOffset;
+    std::string out;
+    out.reserve(d->length * 2);
+    for (size_t i = 0; i < d->length; ++i) {
+        out += kHex[p[i] >> 4];
+        out += kHex[p[i] & 0x0F];
+    }
+    return ctx->createString(out);
+}
+
+Value* uint8ArrayToBase64(IContext* ctx, Value* self, size_t argc,
+                          Value* argv[]) {
+    TypedArrayData* d = asTypedArray(self);
+    if (d == nullptr || d->kind != TypedArrayKind::Uint8) {
+        return detail::typeError(
+            ctx,
+            "Uint8Array.prototype.toBase64 called on incompatible receiver");
+    }
+    PinGuard pinSelf(self);
+    Value* options = nullptr;
+    if (Value* err = getOptionsObject(ctx, argc > 0 ? argv[0] : nullptr, options)) {
+        return err;
+    }
+    PinGuard pinOptions(options);
+    static const char* const kAlphabets[] = {"base64", "base64url"};
+    std::string alphabet;
+    if (Value* err = getOptionEnum(ctx, options, "alphabet", kAlphabets, 2,
+                                   "base64", alphabet)) {
+        return err;
+    }
+    bool omitPadding = false;
+    if (Value* err =
+            getOptionBool(ctx, options, "omitPadding", false, omitPadding)) {
+        return err;
+    }
+    // options 读取期间可能分离缓冲区，故在此重新校验。
+    ArrayBufferData* buf = asArrayBuffer(d->buffer);
+    if (buf == nullptr || buf->detached) {
+        return detail::typeError(ctx, "Uint8Array buffer is detached");
+    }
+    std::string out = encodeBase64(buf->data() + d->byteOffset, d->length,
+                                   alphabet == "base64url", omitPadding);
+    return ctx->createString(out);
+}
+
 }  // namespace
 
 bool registerTypedArrayBuiltins(IContext* ctx) {
@@ -1455,6 +1951,31 @@ bool registerTypedArrayBuiltins(IContext* ctx) {
         if (!registerCtor(ctx, kKinds[i], constructs[i], protos[i], taCtor)) {
             return false;
         }
+    }
+
+    // —— 6. Uint8Array base64 / hex 方法 ——
+    Value* u8Ctor = ctx->getProperty(ctx->globalObject(), "Uint8Array");
+    if (detail::isErrorValue(u8Ctor)) return false;
+    Value* u8Proto = ctx->getProperty(u8Ctor, "prototype");
+    if (detail::isErrorValue(u8Proto)) return false;
+    if (!defineMethod(ctx, u8Ctor, "fromBase64", uint8ArrayFromBase64, 0, 1)) {
+        return false;
+    }
+    if (!defineMethod(ctx, u8Ctor, "fromHex", uint8ArrayFromHex, 0, 1)) {
+        return false;
+    }
+    if (!defineMethod(ctx, u8Proto, "toBase64", uint8ArrayToBase64, 0, 0)) {
+        return false;
+    }
+    if (!defineMethod(ctx, u8Proto, "toHex", uint8ArrayToHex, 0, 0)) {
+        return false;
+    }
+    if (!defineMethod(ctx, u8Proto, "setFromBase64", uint8ArraySetFromBase64, 0,
+                      1)) {
+        return false;
+    }
+    if (!defineMethod(ctx, u8Proto, "setFromHex", uint8ArraySetFromHex, 0, 1)) {
+        return false;
     }
     return true;
 }

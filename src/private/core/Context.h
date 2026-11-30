@@ -134,6 +134,7 @@ class Context : public IContext {
     // 由 bootstrapBuiltins 创建，挂 global 存活于 Context 生命周期。
     Value* objectPrototype_ = nullptr;
     Value* weakRefPrototype_ = nullptr;
+    Value* finalizationRegistryPrototype_ = nullptr;
     Value* functionPrototype_ = nullptr;
     Value* arrayPrototype_ = nullptr;   // Array.prototype（自身是数组，ADR-018 §6）
     // 原始值包装对象的原型（ES2024 §20.3/§21.1.3/§21.1.3/§20.4.3）
@@ -542,6 +543,11 @@ public:
     Value* createWeakRef(Value* target,
                          std::string_view bindName = {}) override;
     void setWeakRefPrototype(Value* proto) override { weakRefPrototype_ = proto; }
+    Value* createFinalizationRegistry(
+        Value* cleanupCallback, std::string_view bindName = {}) override;
+    void setFinalizationRegistryPrototype(Value* proto) override {
+        finalizationRegistryPrototype_ = proto;
+    }
 
     Value* createCollection(CollectionKind kind,
                             std::string_view bindName = {}) override;

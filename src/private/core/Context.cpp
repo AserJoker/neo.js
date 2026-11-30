@@ -43,6 +43,7 @@
 #include "core/RegExpBuiltins.h"
 #include "core/SymbolBuiltins.h"
 #include "core/WeakRefBuiltins.h"
+#include "core/FinalizationRegistryBuiltins.h"
 #include "core/TimerBuiltins.h"
 #include "core/WorkerBuiltins.h"
 #include "core/PortBuiltins.h"
@@ -51,6 +52,7 @@
 #include "core/types/AsyncGenerator.h"
 #include "core/types/BigInt.h"
 #include "core/types/Collection.h"
+#include "core/types/FinalizationRegistry.h"
 #include "core/types/WeakRef.h"
 #include "core/types/Date.h"
 #include "core/types/ArrayBuffer.h"
@@ -190,8 +192,12 @@ Context::Context(infra::IAllocator* alloc, infra::Console* console,
         fatalExit();
     }
 
-    // 8a. 注册 WeakRef（依赖 Object.prototype / Function.prototype）。
+    // 8a. 注册 WeakRef / FinalizationRegistry（依赖 Object.prototype /
+    // Function.prototype）。
     if (!registerWeakRefBuiltins(this)) {
+        fatalExit();
+    }
+    if (!registerFinalizationRegistryBuiltins(this)) {
         fatalExit();
     }
     // global object 在 Object.prototype 就绪前创建（原型为 null），此处回填。
@@ -373,7 +379,8 @@ void Context::pinBootstrapMembers() {
     // 立即数单例/小整数/字符串池各自有独立 pin 管理，也排除。
     for (Value** slot : {
              &globalObject_, &evalFunction_, &throwTypeError_,
-             &objectPrototype_, &weakRefPrototype_, &functionPrototype_,
+             &objectPrototype_, &weakRefPrototype_,
+             &finalizationRegistryPrototype_, &functionPrototype_,
              &arrayPrototype_, &booleanPrototype_, &numberPrototype_,
              &stringPrototype_, &symbolPrototype_, &bigIntPrototype_,
              &iteratorPrototype_, &iteratorCtor_, &arrayIteratorPrototype_,
@@ -2929,6 +2936,20 @@ Value* Context::createWeakRef(Value* target, std::string_view bindName) {
         static_cast<ObjectData*>(ref->data())->prototype = weakRefPrototype_;
     }
     return ref;
+}
+
+Value* Context::createFinalizationRegistry(Value* cleanupCallback,
+                                           std::string_view bindName) {
+    auto* d = gc_->allocData<FinalizationRegistryData>();
+    if (d == nullptr) return oomValue_;
+    d->cleanupCallback = cleanupCallback;
+    Value* registry = createTracked(getFinalizationRegistryType(), d, bindName);
+    if (registry == oomValue_) return registry;
+    if (finalizationRegistryPrototype_ != nullptr) {
+        static_cast<ObjectData*>(registry->data())->prototype =
+            finalizationRegistryPrototype_;
+    }
+    return registry;
 }
 
 Value* Context::createCollection(CollectionKind kind, std::string_view bindName) {
