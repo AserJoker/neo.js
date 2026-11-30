@@ -2128,6 +2128,37 @@ bool registerArrayBuiltins(IContext* ctx) {
         }
     }
 
+    // Array.prototype[@@unscopables]（§23.1.3.40）：with 语句排除这些名字。
+    {
+        Value* unscopables = ctx->createObject();
+        if (unscopables == ctx->oomValue()) return false;
+        static const char* const names[] = {
+            "at",       "copyWithin", "entries",  "fill",     "find",
+            "findIndex", "findLast",  "findLastIndex", "flat", "flatMap",
+            "includes", "keys",       "toReversed", "toSorted", "toSpliced",
+            "values",
+        };
+        for (const char* name : names) {
+            Value* key = ctx->createString(name);
+            if (detail::isErrorValue(key)) return false;
+            if (ctx->defineProperty(unscopables, key, ctx->createBoolean(true), true,
+                                    true, true)
+                    ->type()->kind() == TypeKind::Exception) {
+                return false;
+            }
+        }
+        if (ctx->setPrototype(unscopables, ctx->createNull())->type()->kind() ==
+            TypeKind::Exception) {
+            return false;
+        }
+        if (ctx->defineProperty(
+                arrayProto, ctx->getWellKnownSymbol(WellKnownSymbol::Unscopables),
+                unscopables, false, false, true)
+                ->type()->kind() == TypeKind::Exception) {
+            return false;
+        }
+    }
+
     // —— 5. 注册到 global ——
     bindGlobal(ctx, "Array", arrayFn);
     return true;

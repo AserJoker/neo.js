@@ -13,6 +13,7 @@
 
 #include "core/IContext.h"
 #include "core/IType.h"
+#include "core/WellKnownSymbol.h"
 #include "core/Scope.h"
 #include "core/Value.h"
 #include "core/types/Array.h"
@@ -841,6 +842,30 @@ TEST(ArrayBuiltinsTest, FromAsyncResolvesArrayLike) {
     EXPECT_DOUBLE_EQ(numOf(out->elementAt(0)), 1.0);
     EXPECT_DOUBLE_EQ(numOf(out->elementAt(1)), 2.0);
     EXPECT_DOUBLE_EQ(numOf(out->elementAt(2)), 3.0);
+}
+
+TEST(ArrayBuiltinsTest, PrototypeUnscopables) {
+    auto alloc = createMallocAllocator();
+    NullSink sink;
+    Console console(&sink);
+    auto ctx = createContext(alloc.get(), &console);
+
+    Value* proto = ctx->arrayPrototype();
+    Value* sym = ctx->getWellKnownSymbol(neo::core::WellKnownSymbol::Unscopables);
+    Value* unscopables = ctx->getProperty(proto, sym);
+    ASSERT_EQ(unscopables->type()->kind(), TypeKind::Object);
+    EXPECT_EQ(ctx->getPrototype(unscopables)->type()->kind(), TypeKind::Null);
+    EXPECT_EQ(static_cast<neo::core::BooleanData*>(
+                  ctx->getProperty(unscopables, "toReversed")->data())
+                  ->value,
+              true);
+    EXPECT_EQ(static_cast<neo::core::BooleanData*>(
+                  ctx->getProperty(unscopables, "at")->data())
+                  ->value,
+              true);
+    // `with` 不在排除列表。
+    EXPECT_EQ(ctx->getProperty(unscopables, "with")->type()->kind(),
+              TypeKind::Undefined);
 }
 
 // ===== change-array-by-copy =====
