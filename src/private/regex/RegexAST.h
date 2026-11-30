@@ -149,6 +149,7 @@ struct Group final : Node {
         NegativeLookahead,
         Lookbehind,
         NegativeLookbehind,
+        Modifier,
     };
 
     Group(std::size_t offset, Kind kind)
@@ -156,6 +157,9 @@ struct Group final : Node {
     Kind groupKind;
     std::uint32_t captureIndex = 0;  // 1-based；非捕获为 0
     std::string name;
+    // Modifier 组：内联 i/m/s 的增删位掩码（kModifier*）。
+    std::uint8_t addModifiers = 0;
+    std::uint8_t removeModifiers = 0;
     NodePtr body;
 };
 

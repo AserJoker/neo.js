@@ -10,11 +10,18 @@
 #define NEO_REGEX_FLAGS_H
 
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
 
 namespace neo::regex {
+
+// 内联修饰符 (i/m/s) 的位掩码。Group 的 add/remove 与 Instruction::flags
+// 共用这套位定义；u/v 等其余 flag 不可被内联修饰符改变。
+constexpr std::uint8_t kModifierIgnoreCase = 1u << 0;
+constexpr std::uint8_t kModifierMultiline = 1u << 1;
+constexpr std::uint8_t kModifierDotAll = 1u << 2;
 
 struct Flags {
     bool hasIndices = false;   // d

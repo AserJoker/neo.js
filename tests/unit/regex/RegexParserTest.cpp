@@ -220,3 +220,11 @@ TEST(RegexSubjectTest, Utf16SurrogatePair) {
     EXPECT_EQ(subject.codePointAt(3, width), 0x62u);
     EXPECT_EQ(width, 1u);
 }
+
+TEST(RegexParserTest, InlineModifierSyntaxErrors) {
+    Fixture f;
+    expectError(f.compile("(?-:a)"), "Invalid group");
+    expectError(f.compile("(?i-i:a)"), "Invalid group");
+    expectError(f.compile("(?ii:a)"), "Duplicate modifier");
+    expectError(f.compile("(?x:a)"), "Invalid group");
+}

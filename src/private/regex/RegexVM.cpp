@@ -127,6 +127,8 @@ bool RegexVM::execute(const std::vector<Instruction>& instructions,
             return false;
         }
 
+        const bool ignoreCase =
+            (instruction.flags & kModifierIgnoreCase) != 0;
         switch (instruction.op) {
             case OpCode::Char: {
                 bool matched = false;
@@ -135,13 +137,13 @@ bool RegexVM::execute(const std::vector<Instruction>& instructions,
                         std::size_t width = 0;
                         const std::uint32_t codePoint =
                             subject_.codePointAt(pos, width);
-                        if (matchChar(codePoint, instruction.a)) {
+                        if (matchChar(codePoint, instruction.a, ignoreCase)) {
                             pos += width;
                             matched = true;
                         }
                     } else if (matchChar(
                                    static_cast<std::uint32_t>(subject_[pos]),
-                                   instruction.a)) {
+                                   instruction.a, ignoreCase)) {
                         ++pos;
                         matched = true;
                     }
@@ -160,13 +162,15 @@ bool RegexVM::execute(const std::vector<Instruction>& instructions,
                         std::size_t width = 0;
                         const std::uint32_t codePoint =
                             subject_.codePointAt(pos, width);
-                        if (classMatches(classes[instruction.a], codePoint)) {
+                        if (classMatches(classes[instruction.a], codePoint,
+                                         ignoreCase)) {
                             pos += width;
                             matched = true;
                         }
                     } else if (classMatches(
                                    classes[instruction.a],
-                                   static_cast<std::uint32_t>(subject_[pos]))) {
+                                   static_cast<std::uint32_t>(subject_[pos]),
+                                   ignoreCase)) {
                         ++pos;
                         matched = true;
                     }
@@ -185,12 +189,12 @@ bool RegexVM::execute(const std::vector<Instruction>& instructions,
                         std::size_t width = 0;
                         const std::uint32_t codePoint =
                             subject_.codePointAt(pos, width);
-                        if (program_.flags.dotAll ||
+                        if ((instruction.flags & kModifierDotAll) != 0 ||
                             !isLineTerminator(codePoint)) {
                             pos += width;
                             matched = true;
                         }
-                    } else if (program_.flags.dotAll ||
+                    } else if ((instruction.flags & kModifierDotAll) != 0 ||
                                !isLineTerminator(subject_[pos])) {
                         ++pos;
                         matched = true;
@@ -217,7 +221,7 @@ bool RegexVM::execute(const std::vector<Instruction>& instructions,
                 break;
             case OpCode::AssertStart:
                 if (pos == 0 ||
-                    (program_.flags.multiline &&
+                    ((instruction.flags & kModifierMultiline) != 0 &&
                      isLineTerminator(subject_[pos - 1]))) {
                     ++pc;
                 } else if (!backtrack()) {
@@ -226,7 +230,8 @@ bool RegexVM::execute(const std::vector<Instruction>& instructions,
                 break;
             case OpCode::AssertEnd:
                 if (pos == subject_.size() ||
-                    (program_.flags.multiline && pos < subject_.size() &&
+                    ((instruction.flags & kModifierMultiline) != 0 &&
+                     pos < subject_.size() &&
                      isLineTerminator(subject_[pos]))) {
                     ++pc;
                 } else if (!backtrack()) {
@@ -234,8 +239,8 @@ bool RegexVM::execute(const std::vector<Instruction>& instructions,
                 }
                 break;
             case OpCode::AssertWordBoundary: {
-                const bool previous = isWordBefore(pos);
-                const bool current = isWordAt(pos);
+                const bool previous = isWordBefore(pos, ignoreCase);
+                const bool current = isWordAt(pos, ignoreCase);
                 if (previous != current) {
                     ++pc;
                 } else if (!backtrack()) {
@@ -244,8 +249,8 @@ bool RegexVM::execute(const std::vector<Instruction>& instructions,
                 break;
             }
             case OpCode::AssertNotWordBoundary: {
-                const bool previous = isWordBefore(pos);
-                const bool current = isWordAt(pos);
+                const bool previous = isWordBefore(pos, ignoreCase);
+                const bool current = isWordAt(pos, ignoreCase);
                 if (previous == current) {
                     ++pc;
                 } else if (!backtrack()) {
@@ -295,7 +300,8 @@ bool RegexVM::execute(const std::vector<Instruction>& instructions,
                         } else {
                             for (std::size_t i = 0; i < length; ++i) {
                                 if (!matchChar(subject_[pos + i],
-                                               subject_[begin + i])) {
+                                               subject_[begin + i],
+                                               ignoreCase)) {
                                     ok = false;
                                     break;
                                 }
@@ -391,9 +397,10 @@ bool RegexVM::execute(const std::vector<Instruction>& instructions,
     }
 }
 
-bool RegexVM::matchChar(std::uint32_t value, std::uint32_t pattern) const {
+bool RegexVM::matchChar(std::uint32_t value, std::uint32_t pattern,
+                        bool ignoreCase) const {
     if (value == pattern) return true;
-    if (!program_.flags.ignoreCase) return false;
+    if (!ignoreCase) return false;
     if (program_.flags.unicode) {
         return simpleFold(value) == simpleFold(pattern);
     }
@@ -401,9 +408,9 @@ bool RegexVM::matchChar(std::uint32_t value, std::uint32_t pattern) const {
 }
 
 bool RegexVM::classMatches(const CharClassTable& table,
-                           std::uint32_t codePoint) const {
+                           std::uint32_t codePoint, bool ignoreCase) const {
     bool matched = inRanges(table.ranges, codePoint);
-    if (!matched && program_.flags.ignoreCase) {
+    if (!matched && ignoreCase) {
         if (program_.flags.unicode) {
             const FoldPair* begin = foldOrbitBegin(codePoint);
             const FoldPair* end = foldOrbitEnd(codePoint);
@@ -444,7 +451,7 @@ bool RegexVM::isLineTerminator(std::uint32_t codePoint) {
            codePoint == 0x2029;
 }
 
-bool RegexVM::isWord(std::uint32_t value) const {
+bool RegexVM::isWord(std::uint32_t value, bool ignoreCase) const {
     const auto asciiWord = [](std::uint32_t codePoint) {
         return (codePoint >= u'A' && codePoint <= u'Z') ||
                (codePoint >= u'a' && codePoint <= u'z') ||
@@ -452,25 +459,26 @@ bool RegexVM::isWord(std::uint32_t value) const {
                codePoint == u'_';
     };
     if (asciiWord(value)) return true;
-    if (program_.flags.unicode && program_.flags.ignoreCase) {
+    if (program_.flags.unicode && ignoreCase) {
         return asciiWord(simpleFold(value));
     }
     return false;
 }
 
-bool RegexVM::isWordAt(std::size_t pos) const {
+bool RegexVM::isWordAt(std::size_t pos, bool ignoreCase) const {
     if (pos >= subject_.size()) return false;
     if (!program_.flags.unicode) {
-        return isWord(static_cast<std::uint32_t>(subject_[pos]));
+        return isWord(static_cast<std::uint32_t>(subject_[pos]), ignoreCase);
     }
     std::size_t width = 0;
-    return isWord(subject_.codePointAt(pos, width));
+    return isWord(subject_.codePointAt(pos, width), ignoreCase);
 }
 
-bool RegexVM::isWordBefore(std::size_t pos) const {
+bool RegexVM::isWordBefore(std::size_t pos, bool ignoreCase) const {
     if (pos == 0) return false;
     if (!program_.flags.unicode) {
-        return isWord(static_cast<std::uint32_t>(subject_[pos - 1]));
+        return isWord(static_cast<std::uint32_t>(subject_[pos - 1]),
+                      ignoreCase);
     }
     std::size_t start = pos - 1;
     if (start > 0 && subject_[start] >= 0xDC00 && subject_[start] <= 0xDFFF &&
@@ -478,7 +486,7 @@ bool RegexVM::isWordBefore(std::size_t pos) const {
         --start;
     }
     std::size_t width = 0;
-    return isWord(subject_.codePointAt(start, width));
+    return isWord(subject_.codePointAt(start, width), ignoreCase);
 }
 
 }  // namespace neo::regex

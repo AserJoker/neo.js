@@ -229,7 +229,10 @@ NodePtr RegexParser::parseGroup() {
 
     Group::Kind kind = Group::Kind::Capturing;
     std::string name;
+    std::uint8_t addModifiers = 0;
+    std::uint8_t removeModifiers = 0;
     if (eat('?')) {
+        const std::uint32_t next = peek();
         if (eat(':')) {
             kind = Group::Kind::NonCapturing;
         } else if (eat('=')) {
@@ -245,6 +248,55 @@ NodePtr RegexParser::parseGroup() {
                 kind = Group::Kind::NamedCapturing;
                 if (!parseGroupName(name)) return nullptr;
             }
+        } else if (next == 'i' || next == 'm' || next == 's' ||
+                   next == '-') {
+            // (?ims-ims:...) 内联修饰符组。
+            kind = Group::Kind::Modifier;
+            bool inRemove = false;
+            bool sawModifier = false;
+            for (;;) {
+                const std::uint32_t cp = peek();
+                if (cp == ':') {
+                    advance();
+                    break;
+                }
+                if (atEnd()) {
+                    fail(here(), "Invalid group");
+                    return nullptr;
+                }
+                if (cp == '-') {
+                    if (inRemove) {
+                        fail(here(), "Invalid group");
+                        return nullptr;
+                    }
+                    inRemove = true;
+                    advance();
+                    continue;
+                }
+                std::uint8_t bit = 0;
+                if (cp == 'i') {
+                    bit = kModifierIgnoreCase;
+                } else if (cp == 'm') {
+                    bit = kModifierMultiline;
+                } else if (cp == 's') {
+                    bit = kModifierDotAll;
+                } else {
+                    fail(here(), "Invalid group");
+                    return nullptr;
+                }
+                std::uint8_t& target = inRemove ? removeModifiers : addModifiers;
+                if ((target & bit) != 0) {
+                    fail(here(), "Duplicate modifier");
+                    return nullptr;
+                }
+                target |= bit;
+                sawModifier = true;
+                advance();
+            }
+            if (!sawModifier || (addModifiers & removeModifiers) != 0) {
+                fail(start, "Invalid group");
+                return nullptr;
+            }
         } else {
             fail(here(), "Invalid group");
             return nullptr;
@@ -259,6 +311,8 @@ NodePtr RegexParser::parseGroup() {
     }
 
     auto group = std::make_unique<Group>(start, kind);
+    group->addModifiers = addModifiers;
+    group->removeModifiers = removeModifiers;
     if (kind == Group::Kind::Capturing ||
         kind == Group::Kind::NamedCapturing) {
         group->captureIndex = ++captureCount_;
@@ -615,6 +669,25 @@ bool RegexParser::parseVClassEscape(ClassItem& item, bool& singleCodePoint,
             singleCodePoint = true;
             codePoint = 0x08;
             return true;
+        case 'f':
+        case 'n':
+        case 'r':
+        case 't':
+        case 'v': {
+            advance();
+            const std::uint32_t value = cp == 'f'   ? 0x0Cu
+                                        : cp == 'n' ? 0x0Au
+                                        : cp == 'r' ? 0x0Du
+                                        : cp == 't' ? 0x09u
+                                                    : 0x0Bu;
+            item.kind = ClassItem::Kind::Range;
+            item.offset = start;
+            item.from = value;
+            item.to = value;
+            singleCodePoint = true;
+            codePoint = value;
+            return true;
+        }
         case '0':
             advance();
             if (!atEnd() && isAsciiDigit(peek())) {
@@ -801,6 +874,23 @@ bool RegexParser::parseClassEscape(ClassItem& item) {
             item.from = 0x08;
             item.to = 0x08;
             return true;
+        case 'f':
+        case 'n':
+        case 'r':
+        case 't':
+        case 'v': {
+            advance();
+            const std::uint32_t value = cp == 'f'   ? 0x0Cu
+                                        : cp == 'n' ? 0x0Au
+                                        : cp == 'r' ? 0x0Du
+                                        : cp == 't' ? 0x09u
+                                                    : 0x0Bu;
+            item.kind = ClassItem::Kind::Range;
+            item.offset = start;
+            item.from = value;
+            item.to = value;
+            return true;
+        }
         case 'c': {
             advance();
             const bool valid = !atEnd() &&
@@ -1086,6 +1176,19 @@ NodePtr RegexParser::parseAtomEscape() {
             }
             fail(start, "Invalid control escape");
             return nullptr;
+        }
+        case 'f':
+        case 'n':
+        case 'r':
+        case 't':
+        case 'v': {
+            advance();
+            const std::uint32_t value = cp == 'f'   ? 0x0Cu
+                                        : cp == 'n' ? 0x0Au
+                                        : cp == 'r' ? 0x0Du
+                                        : cp == 't' ? 0x09u
+                                                    : 0x0Bu;
+            return std::make_unique<Character>(start, value);
         }
         case 'x': {
             advance();

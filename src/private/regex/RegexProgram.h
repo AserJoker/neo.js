@@ -46,6 +46,8 @@ struct Instruction {
     std::uint32_t a = 0;
     std::uint32_t b = 0;
     std::uint32_t c = 0;
+    // 生效中的内联修饰符位（kModifier*）；仅 i/m/s 类指令读取。
+    std::uint8_t flags = 0;
 };
 
 struct CharRange {

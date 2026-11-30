@@ -59,17 +59,18 @@ private:
     bool addThread(std::vector<Thread>& list, Visited& visited, Thread thread,
                    std::size_t pos, Thread& best, bool& matched);
 
-    bool matchChar(std::uint32_t value, std::uint32_t pattern) const;
-    bool classMatches(const CharClassTable& table,
-                      std::uint32_t codePoint) const;
+    bool matchChar(std::uint32_t value, std::uint32_t pattern,
+                   bool ignoreCase) const;
+    bool classMatches(const CharClassTable& table, std::uint32_t codePoint,
+                      bool ignoreCase) const;
     static bool inRanges(const std::vector<CharRange>& ranges,
                          std::uint32_t codePoint);
     static std::uint32_t asciiUpper(std::uint32_t codePoint);
     static std::uint32_t asciiLower(std::uint32_t codePoint);
     static bool isLineTerminator(std::uint32_t codePoint);
-    bool isWord(std::uint32_t value) const;
-    bool isWordAt(std::size_t pos) const;
-    bool isWordBefore(std::size_t pos) const;
+    bool isWord(std::uint32_t value, bool ignoreCase) const;
+    bool isWordAt(std::size_t pos, bool ignoreCase) const;
+    bool isWordBefore(std::size_t pos, bool ignoreCase) const;
     bool step();
 
     const Program& program_;

@@ -49,7 +49,8 @@ private:
 
     void appendRange(CharClassTable& table, std::uint32_t from,
                      std::uint32_t to);
-    void appendEscape(CharClassTable& table, ClassItem::EscapeKind kind);
+    void appendEscape(CharClassTable& table, ClassItem::EscapeKind kind,
+                      bool ignoreCase);
     void appendProperty(CharClassTable& table, const ClassItem& item);
     void collectClassRanges(const CharacterClass& node,
                             std::vector<CharRange>& out);
@@ -68,6 +69,8 @@ private:
     void error(std::size_t offset, std::string message);
 
     Program program_;
+    // 当前生效的内联修饰符位（kModifier*）；emit 写入每条指令。
+    std::uint8_t currentModifiers_ = 0;
     bool failed_ = false;
     std::optional<CompileError> error_;
     std::uint32_t scratchCount_ = 0;

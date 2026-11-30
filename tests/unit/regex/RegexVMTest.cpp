@@ -719,3 +719,40 @@ TEST(RegexVMTest, RandomPatternsDoNotCrash) {
             << "pattern=" << pattern;
     }
 }
+
+TEST(RegexVMTest, CharacterEscapesOutsideClass) {
+    Fixture f;
+    auto newline = f.compile("a\\nb");
+    expectMatch(f.exec(newline, "a\nb"), 0, 3);
+    auto tab = f.compile("[\\t]");
+    expectMatch(f.exec(tab, "x\ty"), 1, 2);
+}
+
+TEST(RegexVMTest, InlineModifiersAddAndRemove) {
+    Fixture f;
+    auto add = f.compile("(?i:ab)");
+    expectMatch(f.exec(add, "AB"), 0, 2);
+
+    auto remove = f.compile("(?i:a(?-i:b)c)");
+    expectMatch(f.exec(remove, "AbC"), 0, 3);
+    EXPECT_FALSE(f.exec(remove, "ABC").matched());
+
+    auto multiline = f.compile("(?m:es$)");
+    expectMatch(f.exec(multiline, "es\ns"), 0, 2);
+
+    auto dotAll = f.compile("(?s:a.c)");
+    expectMatch(f.exec(dotAll, "a\nc"), 0, 3);
+}
+
+TEST(RegexVMTest, InlineModifiersAffectNegatedSets) {
+    Fixture f;
+    // \P{Lu} 是集合级补集：i 下 'A' 的折叠变体 'a' 不在 Lu 中。
+    auto property = f.compile("(?i:\\P{Lu})", "u");
+    expectMatch(f.exec(property, "A"), 0, 1);
+    expectMatch(f.exec(property, "a"), 0, 1);
+
+    // \W 先按 GetWordCharacters 扩展词集，ſ 折叠为 'S' 故不是非词字符。
+    auto notWord = f.compile("(?i:\\W)", "u");
+    EXPECT_FALSE(f.execUtf16(notWord, u"\u017F").matched());
+    expectMatch(f.execUtf16(notWord, u"!"), 0, 1);
+}

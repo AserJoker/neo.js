@@ -29,6 +29,11 @@ CompileResult RegexCompiler::compile(const ParseResult& parsed,
     program_.captureCount = parsed.captureCount;
     program_.namedGroups = parsed.namedGroups;
 
+    currentModifiers_ = 0;
+    if (flags.ignoreCase) currentModifiers_ |= kModifierIgnoreCase;
+    if (flags.multiline) currentModifiers_ |= kModifierMultiline;
+    if (flags.dotAll) currentModifiers_ |= kModifierDotAll;
+
     emit(OpCode::Save, 0);
     if (parsed.root) compileNode(*parsed.root);
     if (failed_) return CompileResult{nullptr, error_};
@@ -43,7 +48,8 @@ CompileResult RegexCompiler::compile(const ParseResult& parsed,
 
 std::uint32_t RegexCompiler::emit(OpCode op, std::uint32_t a,
                                   std::uint32_t b, std::uint32_t c) {
-    program_.instructions.push_back(Instruction{op, a, b, c});
+    program_.instructions.push_back(
+        Instruction{op, a, b, c, currentModifiers_});
     return static_cast<std::uint32_t>(program_.instructions.size() - 1);
 }
 
@@ -188,7 +194,8 @@ void RegexCompiler::collectClassRanges(const CharacterClass& node,
                 break;
             case ClassItem::Kind::Escape: {
                 CharClassTable temp;
-                appendEscape(temp, item.escape);
+                appendEscape(temp, item.escape,
+                             (currentModifiers_ & kModifierIgnoreCase) != 0);
                 out.insert(out.end(), temp.ranges.begin(), temp.ranges.end());
                 break;
             }
@@ -311,6 +318,14 @@ void RegexCompiler::compileGroup(const Group& node) {
         case Group::Kind::NegativeLookbehind:
             compileLookaround(node, true, true);
             break;
+        case Group::Kind::Modifier: {
+            const std::uint8_t saved = currentModifiers_;
+            currentModifiers_ =
+                (currentModifiers_ | node.addModifiers) & ~node.removeModifiers;
+            compileNode(*node.body);
+            currentModifiers_ = saved;
+            break;
+        }
     }
 }
 
@@ -419,11 +434,17 @@ void RegexCompiler::compilePropertyEscape(const PropertyEscape& node) {
     }
 
     CharClassTable table;
-    table.negated = node.negated;
-    table.ranges.reserve(property.count);
+    std::vector<CharRange> ranges;
+    ranges.reserve(property.count);
     for (std::size_t i = 0; i < property.count; ++i) {
-        table.ranges.push_back(
+        ranges.push_back(
             CharRange{property.ranges[i].from, property.ranges[i].to});
+    }
+    if (node.negated) {
+        // \P{..} 是集合级补集（而非 CharacterClass 的 invert 标志）。
+        appendComplement(table.ranges, std::move(ranges));
+    } else {
+        table.ranges = std::move(ranges);
     }
     program_.classes.push_back(std::move(table));
     emit(OpCode::CharClass,
@@ -541,10 +562,36 @@ void RegexCompiler::appendRange(CharClassTable& table, std::uint32_t from,
 }
 
 void RegexCompiler::appendEscape(CharClassTable& table,
-                                 ClassItem::EscapeKind kind) {
+                                 ClassItem::EscapeKind kind,
+                                 bool ignoreCase) {
     const std::vector<CharRange> digit = {{0x30, 0x39}};
-    const std::vector<CharRange> word = {
+    std::vector<CharRange> word = {
         {0x30, 0x39}, {0x41, 0x5A}, {0x5F, 0x5F}, {0x61, 0x7A}};
+    // GetWordCharacters：i 修饰下 \w 还包含所有规范化后落入 ASCII 词字符的
+    // 码点（如 U+017F ſ 规范化为 'S'）。取反前先扩展，\W 才能正确排除它们。
+    if (ignoreCase && (kind == ClassItem::EscapeKind::Word ||
+                       kind == ClassItem::EscapeKind::NotWord)) {
+        std::vector<CharRange> expanded;
+        for (const CharRange& range : word) {
+            for (std::uint32_t cp = range.from; cp <= range.to; ++cp) {
+                expanded.push_back(CharRange{cp, cp});
+                if (program_.flags.unicode) {
+                    for (const FoldPair* it = foldOrbitBegin(cp);
+                         it != foldOrbitEnd(cp); ++it) {
+                        expanded.push_back(CharRange{it->to, it->to});
+                    }
+                } else {
+                    if (cp >= 'a' && cp <= 'z') {
+                        expanded.push_back(CharRange{cp - 32, cp - 32});
+                    }
+                    if (cp >= 'A' && cp <= 'Z') {
+                        expanded.push_back(CharRange{cp + 32, cp + 32});
+                    }
+                }
+            }
+        }
+        word = std::move(expanded);
+    }
     const std::vector<CharRange> space = {
         {0x09, 0x0D},   {0x20, 0x20},   {0xA0, 0xA0},
         {0x1680, 0x1680}, {0x2000, 0x200A}, {0x2028, 0x2029},

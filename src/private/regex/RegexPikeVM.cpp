@@ -127,6 +127,8 @@ MatchResult RegexPikeVM::exec(ExecOptions options) {
 
                 const Instruction& instruction =
                     program_.instructions[thread.pc];
+                const bool ignoreCase =
+                    (instruction.flags & kModifierIgnoreCase) != 0;
                 bool consumed = false;
                 switch (instruction.op) {
                     case OpCode::Char: {
@@ -135,12 +137,12 @@ MatchResult RegexPikeVM::exec(ExecOptions options) {
                                 std::size_t width = 0;
                                 const std::uint32_t codePoint =
                                     subject_.codePointAt(pos, width);
-                                consumed =
-                                    matchChar(codePoint, instruction.a);
+                                consumed = matchChar(codePoint, instruction.a,
+                                                     ignoreCase);
                             } else {
                                 consumed = matchChar(
                                     static_cast<std::uint32_t>(subject_[pos]),
-                                    instruction.a);
+                                    instruction.a, ignoreCase);
                             }
                         }
                         break;
@@ -153,11 +155,13 @@ MatchResult RegexPikeVM::exec(ExecOptions options) {
                                 const std::uint32_t codePoint =
                                     subject_.codePointAt(pos, width);
                                 consumed = classMatches(
-                                    program_.classes[instruction.a], codePoint);
+                                    program_.classes[instruction.a], codePoint,
+                                    ignoreCase);
                             } else {
                                 consumed = classMatches(
                                     program_.classes[instruction.a],
-                                    static_cast<std::uint32_t>(subject_[pos]));
+                                    static_cast<std::uint32_t>(subject_[pos]),
+                                    ignoreCase);
                             }
                         }
                         break;
@@ -168,11 +172,12 @@ MatchResult RegexPikeVM::exec(ExecOptions options) {
                                 std::size_t width = 0;
                                 const std::uint32_t codePoint =
                                     subject_.codePointAt(pos, width);
-                                consumed = program_.flags.dotAll ||
-                                           !isLineTerminator(codePoint);
+                                consumed =
+                                    (instruction.flags & kModifierDotAll) != 0 ||
+                                    !isLineTerminator(codePoint);
                             } else {
                                 consumed =
-                                    program_.flags.dotAll ||
+                                    (instruction.flags & kModifierDotAll) != 0 ||
                                     !isLineTerminator(subject_[pos]);
                             }
                         }
@@ -285,7 +290,8 @@ bool RegexPikeVM::addThread(std::vector<Thread>& list, Visited& visited,
             case OpCode::AssertStart: {
                 const bool ok =
                     pos == 0 ||
-                    (program_.flags.multiline && pos > 0 &&
+                    ((instruction.flags & kModifierMultiline) != 0 &&
+                     pos > 0 &&
                      isLineTerminator(
                          static_cast<std::uint32_t>(subject_[pos - 1])));
                 if (ok) {
@@ -297,7 +303,8 @@ bool RegexPikeVM::addThread(std::vector<Thread>& list, Visited& visited,
             case OpCode::AssertEnd: {
                 const bool ok =
                     pos == subject_.size() ||
-                    (program_.flags.multiline && pos < subject_.size() &&
+                    ((instruction.flags & kModifierMultiline) != 0 &&
+                     pos < subject_.size() &&
                      isLineTerminator(subject_[pos]));
                 if (ok) {
                     current.pc += 1;
@@ -306,14 +313,20 @@ bool RegexPikeVM::addThread(std::vector<Thread>& list, Visited& visited,
                 break;
             }
             case OpCode::AssertWordBoundary: {
-                if (isWordBefore(pos) != isWordAt(pos)) {
+                const bool ignoreCase =
+                    (instruction.flags & kModifierIgnoreCase) != 0;
+                if (isWordBefore(pos, ignoreCase) !=
+                    isWordAt(pos, ignoreCase)) {
                     current.pc += 1;
                     stack.push_back(std::move(current));
                 }
                 break;
             }
             case OpCode::AssertNotWordBoundary: {
-                if (isWordBefore(pos) == isWordAt(pos)) {
+                const bool ignoreCase =
+                    (instruction.flags & kModifierIgnoreCase) != 0;
+                if (isWordBefore(pos, ignoreCase) ==
+                    isWordAt(pos, ignoreCase)) {
                     current.pc += 1;
                     stack.push_back(std::move(current));
                 }
@@ -383,10 +396,10 @@ bool RegexPikeVM::addThread(std::vector<Thread>& list, Visited& visited,
     return false;
 }
 
-bool RegexPikeVM::matchChar(std::uint32_t value,
-                            std::uint32_t pattern) const {
+bool RegexPikeVM::matchChar(std::uint32_t value, std::uint32_t pattern,
+                            bool ignoreCase) const {
     if (value == pattern) return true;
-    if (!program_.flags.ignoreCase) return false;
+    if (!ignoreCase) return false;
     if (program_.flags.unicode) {
         return simpleFold(value) == simpleFold(pattern);
     }
@@ -394,9 +407,10 @@ bool RegexPikeVM::matchChar(std::uint32_t value,
 }
 
 bool RegexPikeVM::classMatches(const CharClassTable& table,
-                               std::uint32_t codePoint) const {
+                               std::uint32_t codePoint,
+                               bool ignoreCase) const {
     bool matched = inRanges(table.ranges, codePoint);
-    if (!matched && program_.flags.ignoreCase) {
+    if (!matched && ignoreCase) {
         if (program_.flags.unicode) {
             const FoldPair* begin = foldOrbitBegin(codePoint);
             const FoldPair* end = foldOrbitEnd(codePoint);
@@ -437,7 +451,7 @@ bool RegexPikeVM::isLineTerminator(std::uint32_t codePoint) {
            codePoint == 0x2029;
 }
 
-bool RegexPikeVM::isWord(std::uint32_t value) const {
+bool RegexPikeVM::isWord(std::uint32_t value, bool ignoreCase) const {
     const auto asciiWord = [](std::uint32_t codePoint) {
         return (codePoint >= u'A' && codePoint <= u'Z') ||
                (codePoint >= u'a' && codePoint <= u'z') ||
@@ -445,25 +459,26 @@ bool RegexPikeVM::isWord(std::uint32_t value) const {
                codePoint == u'_';
     };
     if (asciiWord(value)) return true;
-    if (program_.flags.unicode && program_.flags.ignoreCase) {
+    if (program_.flags.unicode && ignoreCase) {
         return asciiWord(simpleFold(value));
     }
     return false;
 }
 
-bool RegexPikeVM::isWordAt(std::size_t pos) const {
+bool RegexPikeVM::isWordAt(std::size_t pos, bool ignoreCase) const {
     if (pos >= subject_.size()) return false;
     if (!program_.flags.unicode) {
-        return isWord(static_cast<std::uint32_t>(subject_[pos]));
+        return isWord(static_cast<std::uint32_t>(subject_[pos]), ignoreCase);
     }
     std::size_t width = 0;
-    return isWord(subject_.codePointAt(pos, width));
+    return isWord(subject_.codePointAt(pos, width), ignoreCase);
 }
 
-bool RegexPikeVM::isWordBefore(std::size_t pos) const {
+bool RegexPikeVM::isWordBefore(std::size_t pos, bool ignoreCase) const {
     if (pos == 0) return false;
     if (!program_.flags.unicode) {
-        return isWord(static_cast<std::uint32_t>(subject_[pos - 1]));
+        return isWord(static_cast<std::uint32_t>(subject_[pos - 1]),
+                      ignoreCase);
     }
     std::size_t start = pos - 1;
     if (start > 0 && subject_[start] >= 0xDC00 && subject_[start] <= 0xDFFF &&
@@ -471,7 +486,7 @@ bool RegexPikeVM::isWordBefore(std::size_t pos) const {
         --start;
     }
     std::size_t width = 0;
-    return isWord(subject_.codePointAt(start, width));
+    return isWord(subject_.codePointAt(start, width), ignoreCase);
 }
 
 }  // namespace neo::regex
