@@ -32,6 +32,15 @@ namespace {
 
 // —— 键比较与查找 ——
 
+// CanonicalizeKeyedCollectionKey（upsert）：-0 归一为 +0。
+Value* canonicalizeKey(IContext* ctx, Value* key) {
+    if (key->type()->kind() == TypeKind::Number &&
+        static_cast<NumberData*>(key->data())->value == 0.0) {
+        return ctx->createNumber(0.0);
+    }
+    return key;
+}
+
 bool sameValueZero(Value* a, Value* b) {
     if (a == b) return true;
     if (a->type()->kind() == TypeKind::Number && b->type()->kind() == TypeKind::Number) {
@@ -297,6 +306,52 @@ Value* mapHas(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
     return ctx->createBoolean(argc > 0 && findEntry(d, argv[0]) != static_cast<size_t>(-1));
 }
 
+// Map.prototype.getOrInsert(key, value)（upsert）
+Value* mapGetOrInsert(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
+    CollectionData* d = nullptr;
+    if (Value* err =
+            requireCollection(ctx, self, CollectionKind::Map, "getOrInsert", d))
+        return err;
+    Value* key = canonicalizeKey(
+        ctx, argc > 0 ? argv[0] : ctx->createUndefined());
+    Value* value = argc > 1 ? argv[1] : ctx->createUndefined();
+    const size_t index = findEntry(d, key);
+    if (index != static_cast<size_t>(-1)) return d->entries[index].value;
+    d->entries.push_back(CollectionEntry{key, value});
+    return value;
+}
+
+// Map.prototype.getOrInsertComputed(key, callbackfn)（upsert）
+Value* mapGetOrInsertComputed(IContext* ctx, Value* self, size_t argc,
+                              Value* argv[]) {
+    CollectionData* d = nullptr;
+    if (Value* err = requireCollection(ctx, self, CollectionKind::Map,
+                                       "getOrInsertComputed", d)) {
+        return err;
+    }
+    Value* callback = argc > 1 ? argv[1] : ctx->createUndefined();
+    if (!detail::isCallable(callback)) {
+        return detail::typeError(ctx, "callbackfn is not callable");
+    }
+    Value* key = canonicalizeKey(
+        ctx, argc > 0 ? argv[0] : ctx->createUndefined());
+    const size_t index = findEntry(d, key);
+    if (index != static_cast<size_t>(-1)) return d->entries[index].value;
+
+    Value* callArgs[1] = {key};
+    Value* value = ctx->call(callback, ctx->createUndefined(), 1, callArgs);
+    if (detail::isErrorValue(value)) return value;
+    PinGuard pinValue(value);
+    // 回调可能已插入/删除该键：重新查找，存在则覆盖。
+    const size_t after = findEntry(d, key);
+    if (after != static_cast<size_t>(-1)) {
+        d->entries[after].value = value;
+        return value;
+    }
+    d->entries.push_back(CollectionEntry{key, value});
+    return value;
+}
+
 Value* mapDelete(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
     CollectionData* d = nullptr;
     if (Value* err = requireCollection(ctx, self, CollectionKind::Map, "delete", d))
@@ -450,6 +505,57 @@ Value* weakMapDelete(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
     return ctx->createBoolean(true);
 }
 
+// WeakMap.prototype.getOrInsert(key, value)（upsert）
+Value* weakMapGetOrInsert(IContext* ctx, Value* self, size_t argc,
+                          Value* argv[]) {
+    CollectionData* d = nullptr;
+    if (Value* err = requireCollection(ctx, self, CollectionKind::WeakMap,
+                                       "getOrInsert", d)) {
+        return err;
+    }
+    Value* key = argc > 0 ? argv[0] : ctx->createUndefined();
+    if (!canBeHeldWeakly(key)) {
+        return detail::typeError(ctx, "Invalid value used as weak map key");
+    }
+    Value* value = argc > 1 ? argv[1] : ctx->createUndefined();
+    const size_t index = findEntry(d, key);
+    if (index != static_cast<size_t>(-1)) return d->entries[index].value;
+    d->entries.push_back(CollectionEntry{key, value});
+    return value;
+}
+
+// WeakMap.prototype.getOrInsertComputed(key, callbackfn)（upsert）
+Value* weakMapGetOrInsertComputed(IContext* ctx, Value* self, size_t argc,
+                                  Value* argv[]) {
+    CollectionData* d = nullptr;
+    if (Value* err = requireCollection(ctx, self, CollectionKind::WeakMap,
+                                       "getOrInsertComputed", d)) {
+        return err;
+    }
+    Value* callback = argc > 1 ? argv[1] : ctx->createUndefined();
+    if (!detail::isCallable(callback)) {
+        return detail::typeError(ctx, "callbackfn is not callable");
+    }
+    Value* key = argc > 0 ? argv[0] : ctx->createUndefined();
+    if (!canBeHeldWeakly(key)) {
+        return detail::typeError(ctx, "Invalid value used as weak map key");
+    }
+    const size_t index = findEntry(d, key);
+    if (index != static_cast<size_t>(-1)) return d->entries[index].value;
+
+    Value* callArgs[1] = {key};
+    Value* value = ctx->call(callback, ctx->createUndefined(), 1, callArgs);
+    if (detail::isErrorValue(value)) return value;
+    PinGuard pinValue(value);
+    const size_t after = findEntry(d, key);
+    if (after != static_cast<size_t>(-1)) {
+        d->entries[after].value = value;
+        return value;
+    }
+    d->entries.push_back(CollectionEntry{key, value});
+    return value;
+}
+
 Value* weakSetAdd(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
     CollectionData* d = nullptr;
     if (Value* err = requireCollection(ctx, self, CollectionKind::WeakSet, "add", d))
@@ -574,12 +680,14 @@ FunctionCreateOptions builtinMethodOptions() {
 }
 
 bool defineMethod(IContext* ctx, Value* target, const char* name, NativeFn fn,
-                  size_t minArgc) {
+                  size_t minArgc, int lengthOverride = -1) {
     Value* f = ctx->createNativeFunction(fn, minArgc, {},
                                          builtinMethodOptions());
     if (f == ctx->oomValue()) return false;
     ctx->setFunctionName(f, name);
-    if (ctx->defineProperty(f, "length", ctx->createNumber(static_cast<double>(minArgc)), false,
+    const size_t length = lengthOverride >= 0 ? static_cast<size_t>(lengthOverride)
+                                              : minArgc;
+    if (ctx->defineProperty(f, "length", ctx->createNumber(static_cast<double>(length)), false,
                             false, true)
             ->type()->kind() == TypeKind::Exception) {
         return false;
@@ -682,6 +790,11 @@ bool registerCollectionBuiltins(IContext* ctx) {
     if (!defineMethod(ctx, mapProto, "get", mapGet, 1)) return false;
     if (!defineMethod(ctx, mapProto, "set", mapSet, 2)) return false;
     if (!defineMethod(ctx, mapProto, "has", mapHas, 1)) return false;
+    if (!defineMethod(ctx, mapProto, "getOrInsert", mapGetOrInsert, 1, 2))
+        return false;
+    if (!defineMethod(ctx, mapProto, "getOrInsertComputed",
+                      mapGetOrInsertComputed, 1, 2))
+        return false;
     if (!defineMethod(ctx, mapProto, "delete", mapDelete, 1)) return false;
     if (!defineMethod(ctx, mapProto, "clear", mapClear, 0)) return false;
     if (!defineMethod(ctx, mapProto, "forEach", mapForEach, 1)) return false;
@@ -731,6 +844,11 @@ bool registerCollectionBuiltins(IContext* ctx) {
     if (!defineMethod(ctx, weakMapProto, "get", weakMapGet, 1)) return false;
     if (!defineMethod(ctx, weakMapProto, "set", weakMapSet, 2)) return false;
     if (!defineMethod(ctx, weakMapProto, "has", weakMapHas, 1)) return false;
+    if (!defineMethod(ctx, weakMapProto, "getOrInsert", weakMapGetOrInsert, 1, 2))
+        return false;
+    if (!defineMethod(ctx, weakMapProto, "getOrInsertComputed",
+                      weakMapGetOrInsertComputed, 1, 2))
+        return false;
     if (!defineMethod(ctx, weakMapProto, "delete", weakMapDelete, 1)) return false;
     if (!defineTag(ctx, weakMapProto, "WeakMap")) return false;
 

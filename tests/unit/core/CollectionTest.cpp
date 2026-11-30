@@ -24,6 +24,7 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -126,6 +127,25 @@ std::vector<double> numbers(Value* arr) {
     std::vector<double> out;
     for (uint32_t i = 0; i < d->length(); ++i) out.push_back(numOf(d->elementAt(i)));
     return out;
+}
+
+int g_computeCalls = 0;
+Value* g_callbackMap = nullptr;
+
+Value* computePlusOne(IContext* ctx, Value*, size_t, Value* argv[]) {
+    ++g_computeCalls;
+    return ctx->createNumber(numOf(argv[0]) + 1.0);
+}
+
+Value* computeConst42(IContext* ctx, Value*, size_t, Value*[]) {
+    return ctx->createNumber(42.0);
+}
+
+// 回调在计算期间把该键插入 Map，验证事后重新查找并覆盖。
+Value* computeInsertsKey(IContext* ctx, Value*, size_t, Value* argv[]) {
+    Value* args[2] = {argv[0], ctx->createNumber(99.0)};
+    ctx->call(ctx->getProperty(g_callbackMap, "set"), g_callbackMap, 2, args);
+    return ctx->createNumber(5.0);
 }
 
 }  // namespace
@@ -267,6 +287,84 @@ TEST(CollectionTest, WeakCollections) {
     EXPECT_TRUE(boolOf(f.call1(weakSet, "has", value)));
     EXPECT_TRUE(boolOf(f.call1(weakSet, "delete", value)));
     EXPECT_TRUE(isError(f.call1(weakSet, "add", f.ctx->createString("x"))));
+}
+
+TEST(CollectionTest, MapGetOrInsert) {
+    Fixture f;
+    Value* map = f.construct("Map");
+    ASSERT_FALSE(isError(map));
+
+    // 缺失键插入并返回 value；已存在键返回原值、忽略新 value。
+    EXPECT_EQ(numOf(f.call2(map, "getOrInsert", f.ctx->createNumber(1.0),
+                            f.ctx->createNumber(10.0))),
+              10.0);
+    EXPECT_EQ(numOf(f.ctx->getProperty(map, "size")), 1.0);
+    EXPECT_EQ(numOf(f.call2(map, "getOrInsert", f.ctx->createNumber(1.0),
+                            f.ctx->createNumber(20.0))),
+              10.0);
+    EXPECT_EQ(numOf(f.ctx->getProperty(map, "size")), 1.0);
+
+    // CanonicalizeKeyedCollectionKey：-0 归一为 +0 存储。
+    f.call2(map, "getOrInsert", f.ctx->createNumber(-0.0),
+            f.ctx->createNumber(2.0));
+    Value* keys = f.drain(f.call(map, "keys"));
+    ASSERT_FALSE(isError(keys));
+    std::vector<double> stored = numbers(keys);
+    ASSERT_EQ(stored.size(), 2u);
+    EXPECT_EQ(stored[1], 0.0);
+    EXPECT_EQ(1.0 / stored[1], std::numeric_limits<double>::infinity());
+}
+
+TEST(CollectionTest, MapGetOrInsertComputed) {
+    Fixture f;
+    Value* map = f.construct("Map");
+    ASSERT_FALSE(isError(map));
+    Value* cb = f.ctx->createNativeFunction(computePlusOne, 1);
+    ASSERT_FALSE(isError(cb));
+
+    g_computeCalls = 0;
+    EXPECT_EQ(numOf(f.call2(map, "getOrInsertComputed", f.ctx->createNumber(5.0), cb)),
+              6.0);
+    EXPECT_EQ(g_computeCalls, 1);
+    // 已存在键直接返回，不再调用回调。
+    EXPECT_EQ(numOf(f.call2(map, "getOrInsertComputed", f.ctx->createNumber(5.0), cb)),
+              6.0);
+    EXPECT_EQ(g_computeCalls, 1);
+
+    // 回调期间插入同一键：事后重新查找并覆盖为回调返回值。
+    g_callbackMap = map;
+    Value* inserter = f.ctx->createNativeFunction(computeInsertsKey, 1);
+    EXPECT_EQ(numOf(f.call2(map, "getOrInsertComputed", f.ctx->createNumber(7.0),
+                            inserter)),
+              5.0);
+    EXPECT_EQ(numOf(f.call1(map, "get", f.ctx->createNumber(7.0))), 5.0);
+
+    // 非可调用回调 → TypeError。
+    EXPECT_TRUE(isError(f.call2(map, "getOrInsertComputed", f.ctx->createNumber(8.0),
+                                f.ctx->createNumber(1.0))));
+}
+
+TEST(CollectionTest, WeakMapGetOrInsert) {
+    Fixture f;
+    Value* weakMap = f.construct("WeakMap");
+    ASSERT_FALSE(isError(weakMap));
+    Value* key = f.ctx->createObject();
+
+    EXPECT_EQ(numOf(f.call2(weakMap, "getOrInsert", key, f.ctx->createNumber(7.0))),
+              7.0);
+    // value 可省略：已存在键返回原值。
+    EXPECT_EQ(numOf(f.call1(weakMap, "getOrInsert", key)), 7.0);
+
+    // 原始值不能作为弱键。
+    EXPECT_TRUE(isError(f.call2(weakMap, "getOrInsert", f.ctx->createNumber(1.0),
+                                f.ctx->createNumber(2.0))));
+
+    Value* cb = f.ctx->createNativeFunction(computeConst42, 1);
+    Value* objKey = f.ctx->createObject();
+    EXPECT_EQ(numOf(f.call2(weakMap, "getOrInsertComputed", objKey, cb)), 42.0);
+    // 非可调用回调先于弱键校验抛 TypeError。
+    EXPECT_TRUE(isError(f.call2(weakMap, "getOrInsertComputed",
+                                f.ctx->createNumber(1.0), f.ctx->createNumber(2.0))));
 }
 
 TEST(CollectionTest, RequiresNew) {
