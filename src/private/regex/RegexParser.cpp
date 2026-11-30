@@ -968,14 +968,18 @@ bool RegexParser::parseClassEscape(ClassItem& item) {
         }
         case 'c': {
             advance();
-            const bool valid = !atEnd() &&
-                               (isAsciiLetter(peek()) || isAsciiDigit(peek()) ||
-                                peek() == '_');
+            const bool annexB = !(flags_.unicode || flags_.unicodeSets) &&
+                                dialect_.annexB;
+            // u/v 模式只允许 ControlLetter（ASCII 字母）；Annex B 额外允许
+            // ClassControlLetter（数字/下划线）。
+            const bool valid =
+                !atEnd() && (isAsciiLetter(peek()) ||
+                             (annexB && (isAsciiDigit(peek()) ||
+                                         peek() == '_')));
             if (!valid) {
                 // Annex B：ClassControlLetter 非法时，'\' 作为字面量，
                 // 'c' 留给后续原子解析。
-                if (!(flags_.unicode || flags_.unicodeSets) &&
-                    dialect_.annexB) {
+                if (annexB) {
                     --pos_;
                     item.kind = ClassItem::Kind::Range;
                     item.offset = start;
@@ -1245,9 +1249,11 @@ NodePtr RegexParser::parseAtomEscape() {
                 const std::uint32_t letter = advance();
                 return std::make_unique<Character>(start, letter % 32);
             }
-            // Annex B：非 unicode 模式下 `\c` 后无控制字母时退化为字面量 'c'。
+            // Annex B：非 unicode 模式下 `\c` 后无控制字母时，'\' 作为
+            // 字面量，'c' 留给后续原子解析（匹配字面量 "\c"）。
             if (!(flags_.unicode || flags_.unicodeSets) && dialect_.annexB) {
-                return std::make_unique<Character>(start, 'c');
+                --pos_;
+                return std::make_unique<Character>(start, '\\');
             }
             fail(start, "Invalid control escape");
             return nullptr;
@@ -1500,15 +1506,18 @@ bool RegexParser::parseGroupName(std::string& name) {
 }
 
 bool RegexParser::parseDecimal(std::uint32_t& out) {
-    const std::size_t start = here();
+    // QuantifierPrefix 的 MV 可为任意大整数；内部以 uint32 表示，饱和到
+    // UINT32_MAX-1（UINT32_MAX 保留给“无上界”哨兵）。
+    constexpr std::uint64_t kMax =
+        static_cast<std::uint64_t>(std::numeric_limits<std::uint32_t>::max()) -
+        1u;
     std::uint64_t value = 0;
     bool any = false;
     while (!atEnd() && isAsciiDigit(peek())) {
         any = true;
-        value = value * 10u + static_cast<std::uint64_t>(peek() - '0');
-        if (value > std::numeric_limits<std::uint32_t>::max()) {
-            fail(start, "Quantifier too large");
-            return false;
+        if (value < kMax) {
+            value = value * 10u + static_cast<std::uint64_t>(peek() - '0');
+            if (value > kMax) value = kMax;
         }
         advance();
     }

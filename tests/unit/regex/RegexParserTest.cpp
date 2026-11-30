@@ -225,6 +225,23 @@ TEST(RegexParserTest, NamedGroupOrderFollowsFirstOccurrence) {
     EXPECT_EQ(result.program->namedGroups[0].indices[1], 4u);
 }
 
+TEST(RegexParserTest, ControlEscapeRequiresAsciiLetterInUnicodeMode) {
+    Fixture f;
+    expectError(f.compile("\\c", "u"), "Invalid control escape");
+    expectError(f.compile("[\\c0]", "u"), "Invalid control escape");
+    // Annex B：ClassControlLetter 允许数字/下划线；AtomEscape 非法时退化为
+    // 字面量 "\\c"。
+    EXPECT_TRUE(f.compile("[\\c0]").ok());
+    EXPECT_TRUE(f.compile("\\c0").ok());
+}
+
+TEST(RegexParserTest, AcceptsHugeQuantifierBySaturating) {
+    Fixture f;
+    EXPECT_TRUE(f.compile("b{9007199254740991}").ok());
+    EXPECT_TRUE(f.compile("b{9007199254740991,}?").ok());
+    EXPECT_TRUE(f.compile("b{9007199254740991,9007199254740991}").ok());
+}
+
 TEST(RegexParserTest, ParsesEscapedUnicodeGroupNames) {
     Fixture f;
     CompileResult result = f.compile("(?<\\u03C0>a)(?<\\u{1D4D1}>b)");
