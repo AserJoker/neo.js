@@ -401,6 +401,23 @@ TEST(RegExpTest, MatchAllAdvancesOnEmptyMatches) {
     EXPECT_DOUBLE_EQ(numberValue(result), 3.0);
 }
 
+TEST(RegExpTest, GroupsObjectHasNullPrototypeAndIsUnconditional) {
+    Fixture f;
+    Value* result = runScript(
+        f,
+        "var named = /(?<__proto__>a)/.exec('a');"
+        "var plain = /a/.exec('a');"
+        "var withIndices = /a/d.exec('a');"
+        "var result ="
+        "  (Object.getPrototypeOf(named.groups) === null) + ':' +"
+        "  (named.groups.__proto__ === 'a') + ':' +"
+        "  plain.hasOwnProperty('groups') + ':' +"
+        "  (plain.groups === undefined) + ':' +"
+        "  withIndices.indices.hasOwnProperty('groups') + ':' +"
+        "  (withIndices.indices.groups === undefined);");
+    EXPECT_EQ(stringValue(result), "true:true:true:true:true:true");
+}
+
 TEST(RegExpTest, EscapeSpecialCharacters) {
     Fixture f;
     Value* result = runScript(

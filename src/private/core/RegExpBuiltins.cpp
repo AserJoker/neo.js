@@ -215,10 +215,18 @@ bool runEngine(IContext* ctx, const RegExpData& data,
     return true;
 }
 
+// RegExpBuiltinExec 的 groups 对象以 ObjectCreate(null) 创建（§22.2.7.2）。
+Value* createNullPrototypeObject(IContext* ctx) {
+    Value* object = ctx->createObject();
+    if (object == ctx->oomValue()) return object;
+    static_cast<ObjectData*>(object->data())->prototype = nullptr;
+    return object;
+}
+
 Value* makeGroups(IContext* ctx, const RegExpData& data,
                   const std::u16string& subject,
                   const regex::MatchResult& result) {
-    Value* groups = ctx->createObject();
+    Value* groups = createNullPrototypeObject(ctx);
     if (groups == ctx->oomValue()) return groups;
     // groups 匿名：循环内 captureValue/defineProperty 都会分配。
     PinGuard pinGroups(groups);
@@ -265,10 +273,13 @@ Value* makeIndices(IContext* ctx, const RegExpData& data,
         if (isError(ctx->arrayAppend(indices, pair))) return ctx->oomValue();
     }
 
+    // indices.groups 无条件创建；无命名组时值为 undefined（§22.2.7.2）。
+    Value* groups = undefinedOf(ctx);
+    PinGuard pinGroups;
     if (!data.program->namedGroups.empty()) {
-        Value* groups = ctx->createObject();
+        groups = createNullPrototypeObject(ctx);
         if (groups == ctx->oomValue()) return groups;
-        PinGuard pinGroups(groups);
+        pinGroups.reset(groups);
         for (const auto& entry : data.program->namedGroups) {
             Value* value = undefinedOf(ctx);
             for (const std::uint32_t index : entry.indices) {
@@ -292,10 +303,10 @@ Value* makeIndices(IContext* ctx, const RegExpData& data,
                                            true, true);
             if (isError(r)) return r;
         }
-        Value* r = ctx->defineProperty(indices, "groups", groups, true, true,
-                                       true);
-        if (isError(r)) return r;
     }
+    if (isError(ctx->defineProperty(indices, "groups", groups, true, true,
+                                    true)))
+        return ctx->oomValue();
     return indices;
 }
 
@@ -323,14 +334,16 @@ Value* makeResultArray(IContext* ctx, const RegExpData& data,
     if (isError(ctx->defineProperty(array, "input", input, true, true, true)))
         return ctx->oomValue();
 
+    // groups 属性无条件创建；无命名组时值为 undefined（§22.2.7.2）。
+    Value* groups = undefinedOf(ctx);
+    PinGuard pinGroups;
     if (!data.program->namedGroups.empty()) {
-        Value* groups = makeGroups(ctx, data, subject, result);
+        groups = makeGroups(ctx, data, subject, result);
         if (isError(groups)) return groups;
-        PinGuard pinGroups(groups);
-        if (isError(ctx->defineProperty(array, "groups", groups, true, true,
-                                        true)))
-            return ctx->oomValue();
+        pinGroups.reset(groups);
     }
+    if (isError(ctx->defineProperty(array, "groups", groups, true, true, true)))
+        return ctx->oomValue();
 
     if (data.hasIndices) {
         Value* indices = makeIndices(ctx, data, result);
