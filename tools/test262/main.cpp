@@ -172,7 +172,6 @@ std::vector<std::string> defaultSkipFeatures() {
         "Float16Array",
         "json-parse-with-source",
         "change-array-by-copy",
-        "Array.fromAsync",
         "set-methods",
         "upsert",
         "promise-try",

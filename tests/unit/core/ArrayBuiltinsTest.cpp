@@ -18,6 +18,7 @@
 #include "core/types/Array.h"
 #include "core/types/Boolean.h"
 #include "core/types/Number.h"
+#include "core/types/Promise.h"
 #include "core/types/String.h"
 #include "infra/Console.h"
 #include "infra/IAllocator.h"
@@ -774,4 +775,83 @@ TEST(ArrayBuiltinsTest, ConstructorPrototypeMayBeArray) {
     ctx->defineProperty(fn, "prototype", proto, true, false, false);
     Value* obj = ctx->construct(fn, 0, nullptr);
     EXPECT_EQ((ctx->getPrototype(obj))->data(), (proto)->data());
+}
+
+namespace {
+
+Value* doubleMapFn(IContext* ctx, Value*, size_t argc, Value* argv[]) {
+    if (argc == 0) return ctx->createNumber(0);
+    return ctx->createNumber(numOf(argv[0]) * 2.0);
+}
+
+Value* throwingMapFn(IContext* ctx, Value*, size_t, Value*[]) {
+    return ctx->createException(ctx->createString("boom"));
+}
+
+Value* callFromAsync(IContext* ctx, Value* items, Value* mapfn) {
+    Value* arrayFn = globalOf(ctx, "Array");
+    Value* fn = ctx->getProperty(arrayFn, "fromAsync");
+    Value* argv[2] = {items, mapfn};
+    return ctx->call(fn, arrayFn, mapfn == nullptr ? 1 : 2, argv);
+}
+
+void drainTasks(IContext* ctx) {
+    while (ctx->hasRunnableTask()) ctx->runOneTask();
+}
+
+}  // namespace
+
+TEST(ArrayBuiltinsTest, FromAsyncResolvesArrayLike) {
+    auto alloc = createMallocAllocator();
+    NullSink sink;
+    Console console(&sink);
+    auto ctx = createContext(alloc.get(), &console);
+
+    Value* items = ctx->createObject();
+    ctx->setProperty(items, "length", ctx->createNumber(3));
+    ctx->setProperty(items, ctx->createIndexString(0), ctx->createNumber(1));
+    ctx->setProperty(items, ctx->createIndexString(1), ctx->createNumber(2));
+    ctx->setProperty(items, ctx->createIndexString(2), ctx->createNumber(3));
+
+    Value* p = callFromAsync(ctx.get(), items, nullptr);
+    ASSERT_NE(p, nullptr);
+    ASSERT_EQ(p->type()->kind(), TypeKind::Promise);
+    drainTasks(ctx.get());
+
+    neo::core::PromiseData* d = neo::core::asPromise(p);
+    ASSERT_NE(d, nullptr);
+    ASSERT_EQ(d->state, neo::core::PromiseState::Fulfilled);
+    ASSERT_EQ(d->result->type()->kind(), TypeKind::Array);
+    ArrayData* out = dataOf(d->result);
+    ASSERT_EQ(out->length(), 3u);
+    EXPECT_DOUBLE_EQ(numOf(out->elementAt(0)), 1.0);
+    EXPECT_DOUBLE_EQ(numOf(out->elementAt(1)), 2.0);
+    EXPECT_DOUBLE_EQ(numOf(out->elementAt(2)), 3.0);
+}
+
+TEST(ArrayBuiltinsTest, FromAsyncAppliesMapFnAndRejectsOnThrow) {
+    auto alloc = createMallocAllocator();
+    NullSink sink;
+    Console console(&sink);
+    auto ctx = createContext(alloc.get(), &console);
+
+    Value* items = ctx->createArray();
+    static_cast<ArrayData*>(items->data())->setElement(0, ctx->createNumber(1));
+    static_cast<ArrayData*>(items->data())->setElement(1, ctx->createNumber(2));
+
+    Value* mapfn = ctx->createNativeFunction(doubleMapFn, 2);
+    Value* p = callFromAsync(ctx.get(), items, mapfn);
+    drainTasks(ctx.get());
+    neo::core::PromiseData* d = neo::core::asPromise(p);
+    ASSERT_EQ(d->state, neo::core::PromiseState::Fulfilled);
+    ArrayData* out = dataOf(d->result);
+    ASSERT_EQ(out->length(), 2u);
+    EXPECT_DOUBLE_EQ(numOf(out->elementAt(0)), 2.0);
+    EXPECT_DOUBLE_EQ(numOf(out->elementAt(1)), 4.0);
+
+    Value* bad = ctx->createNativeFunction(throwingMapFn, 2);
+    Value* rejected = callFromAsync(ctx.get(), items, bad);
+    drainTasks(ctx.get());
+    neo::core::PromiseData* rd = neo::core::asPromise(rejected);
+    ASSERT_EQ(rd->state, neo::core::PromiseState::Rejected);
 }

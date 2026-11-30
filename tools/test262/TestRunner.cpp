@@ -360,10 +360,6 @@ bool shouldSkip(const Metadata& meta, const RunnerOptions& options,
         reason = "module tests not implemented (M6-3)";
         return true;
     }
-    if (meta.hasFlag("async")) {
-        reason = "async tests not implemented (M6-3)";
-        return true;
-    }
     if (meta.hasFlag("CanBlockIsTrue")) {
         reason = "main context cannot block";
         return true;
@@ -385,10 +381,6 @@ bool shouldSkip(const Metadata& meta, const RunnerOptions& options,
             reason = "$262.agent not implemented (M6-3)";
             return true;
         }
-        if (include == "asyncHelpers.js") {
-            reason = "async helpers not implemented (M6-3)";
-            return true;
-        }
         if (include == "temporalHelpers.js") {
             reason = "Temporal not implemented";
             return true;
@@ -399,6 +391,55 @@ bool shouldSkip(const Metadata& meta, const RunnerOptions& options,
         }
     }
     return false;
+}
+
+// —— async 用例（flags: [async]）——
+// test262 的 asyncTest 在完成时调用全局 $DONE(error?)；这里用 native $DONE
+// 记录结果，脚本执行后驱动微任务队列直到 $DONE 或超时。
+struct AsyncDoneState {
+    bool done = false;
+    bool failed = false;
+    std::string errorName;
+    std::string errorMessage;
+};
+
+AsyncDoneState* g_asyncDone = nullptr;
+
+Value* asyncDoneFn(IContext* ctx, Value*, size_t argc, Value* argv[]) {
+    if (g_asyncDone == nullptr) return ctx->createUndefined();
+    g_asyncDone->done = true;
+    if (argc > 0 && argv[0]->type()->kind() != TypeKind::Undefined) {
+        g_asyncDone->failed = true;
+        g_asyncDone->errorName = errorNameOf(ctx, argv[0]);
+        g_asyncDone->errorMessage = errorMessageOf(ctx, argv[0]);
+    }
+    return ctx->createUndefined();
+}
+
+bool installAsyncDone(IContext* ctx) {
+    Value* fn = ctx->createNativeFunction(asyncDoneFn, 0, {});
+    if (fn == ctx->oomValue()) return false;
+    ctx->setFunctionName(fn, "$DONE");
+    return ctx->defineGlobal("$DONE", fn, true, false, true);
+}
+
+// 驱动微任务直到 $DONE；返回 false 表示超时或队列耗尽仍未完成。
+bool drainAsync(IContext* ctx, AsyncDoneState& state, int timeoutMs,
+                bool& timedOut) {
+    timedOut = false;
+    const auto start = std::chrono::steady_clock::now();
+    while (!state.done && ctx->hasRunnableTask()) {
+        if (timeoutMs > 0) {
+            const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - start);
+            if (elapsed.count() > timeoutMs) {
+                timedOut = true;
+                return false;
+            }
+        }
+        ctx->runOneTask();
+    }
+    return state.done;
 }
 
 bool runHarness(const RunnerOptions& options, IContext* ctx,
@@ -470,10 +511,41 @@ bool runVariant(const RunnerOptions& options, const std::string& absPath,
         return false;
     }
 
+    const bool isAsync = meta.hasFlag("async");
+    AsyncDoneState asyncState;
+    if (isAsync) {
+        g_asyncDone = &asyncState;
+        if (!installAsyncDone(ctx.get())) {
+            g_asyncDone = nullptr;
+            g_host = nullptr;
+            result.status = Status::Fail;
+            result.reason = "failed to install $DONE";
+            return false;
+        }
+    }
+
     const std::string source = readFile(absPath);
     const bool strict = variant == "strict";
     ScriptOutcome outcome =
         executeScript(ctx.get(), source, result.path, strict, timeoutMs);
+
+    if (isAsync && !meta.hasNegative && outcome.phase == Phase::Ok) {
+        bool timedOut = false;
+        const bool completed =
+            drainAsync(ctx.get(), asyncState, timeoutMs, timedOut);
+        if (!completed) {
+            outcome.phase = timedOut ? Phase::Timeout : Phase::Runtime;
+            outcome.name = timedOut ? "Timeout" : "AsyncTestError";
+            outcome.message =
+                timedOut ? "async test exceeded " + std::to_string(timeoutMs) + "ms"
+                         : "async test did not complete";
+        } else if (asyncState.failed) {
+            outcome.phase = Phase::Runtime;
+            outcome.name = asyncState.errorName;
+            outcome.message = asyncState.errorMessage;
+        }
+    }
+    g_asyncDone = nullptr;
     g_host = nullptr;
 
     if (meta.hasNegative) {

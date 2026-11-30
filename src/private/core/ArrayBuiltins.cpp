@@ -17,11 +17,14 @@
 
 #include "core/ArrayBuiltins.h"
 
+#include "core/AsyncNative.h"
 #include "core/IContext.h"
 #include "core/IType.h"
+#include "core/InterruptKind.h"
 #include "core/Scope.h"
 #include "core/Value.h"
 #include "core/types/Array.h"
+#include "core/types/Coroutine.h"
 #include "core/types/Number.h"
 #include "core/types/Proxy.h"
 #include "core/types/String.h"
@@ -1480,6 +1483,274 @@ Value* arrayFrom(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
     return result;
 }
 
+// Array.fromAsync(items, mapfn, thisArg)（ES2025 §23.1.2.2）
+//
+// 规范把该函数定义为 async function：返回 Promise，且每个元素（含同步迭代器
+// 的值与 mapfn 结果）都要 Await。这里用 native async 阶段机实现：
+//   0 启动；1 等到 next()；2 等到 mapped（迭代器）；3 等到 mapped（array-like）；
+//   5 等到 AsyncIteratorClose 的 return() 结果后重抛原始错误。
+Value* awaitStage(IContext* ctx, uint64_t stage, Value* value) {
+    return ctx->createInterrupt(InterruptKind::Await, stage, value);
+}
+
+double localNumber(IContext* ctx, const char* name) {
+    Value* v = loadNativeLocal(ctx, name);
+    if (v == nullptr || v->type()->kind() != TypeKind::Number) return 0.0;
+    return static_cast<NumberData*>(v->data())->value;
+}
+
+// 迭代器路径的异常收尾：AsyncIteratorClose 后重抛原始错误（throw completion
+// 优先于 return()/Await 的错误，§7.4.7 步骤 3）。
+Value* closeIteratorAndReject(IContext* ctx, Value* error) {
+    Value* iterator = loadNativeLocal(ctx, "__iterator");
+    storeNativeLocal(ctx, "__pendingError", error);
+    if (iterator == nullptr) return error;
+    Value* closeResult = nullptr;
+    Value* closeErr = detail::asyncIteratorClose(ctx, iterator, closeResult);
+    if (closeErr != nullptr) return error;
+    return awaitStage(ctx, 5, closeResult);
+}
+
+Value* processIteratorNext(IContext* ctx, Value* nextResult);
+Value* iteratorStoreAndContinue(IContext* ctx, Value* value);
+
+// 迭代器路径的“存值 + 取下一项”。异步迭代器在无 mapfn 时不 Await 值，
+// 故该路径可直接调用（不经过 stage 2）。
+Value* iteratorStoreAndContinue(IContext* ctx, Value* value) {
+    Value* result = loadNativeLocal(ctx, "__result");
+    const double k = localNumber(ctx, "__k");
+    if (Value* err = createData(ctx, result, indexKeyFromDouble(ctx, k), value)) {
+        return closeIteratorAndReject(ctx, err);
+    }
+    storeNativeLocal(ctx, "__k", ctx->createNumber(k + 1.0));
+
+    Value* iterator = loadNativeLocal(ctx, "__iterator");
+    Value* nextResult = detail::iteratorNext(ctx, iterator);
+    if (detail::isErrorValue(nextResult)) {
+        return closeIteratorAndReject(ctx, nextResult);
+    }
+    if (localNumber(ctx, "__async") != 0.0) {
+        return awaitStage(ctx, 1, nextResult);
+    }
+    return processIteratorNext(ctx, nextResult);
+}
+
+// 处理一次 next() 结果（同步路径直接调用；异步路径在 Await 恢复后调用）。
+Value* processIteratorNext(IContext* ctx, Value* nextResult) {
+    Value* doneErr = nullptr;
+    const bool done = detail::iteratorComplete(ctx, nextResult, doneErr);
+    if (doneErr != nullptr) return closeIteratorAndReject(ctx, doneErr);
+
+    Value* result = loadNativeLocal(ctx, "__result");
+    const double k = localNumber(ctx, "__k");
+    if (done) {
+        Value* lenRes =
+            ctx->setProperty(result, "length", ctx->createNumber(k));
+        return detail::isErrorValue(lenRes) ? lenRes : result;
+    }
+
+    Value* value = detail::iteratorValue(ctx, nextResult);
+    if (detail::isErrorValue(value)) {
+        return closeIteratorAndReject(ctx, value);
+    }
+    PinGuard pinValue(value);
+    const bool mapping = localNumber(ctx, "__mapping") != 0.0;
+    if (mapping) {
+        Value* mapfn = loadNativeLocal(ctx, "__mapfn");
+        Value* thisArg = loadNativeLocal(ctx, "__thisArg");
+        Value* callArgs[2] = {value, ctx->createNumber(k)};
+        value = ctx->call(mapfn, thisArg, 2, callArgs);
+        if (detail::isErrorValue(value)) {
+            return closeIteratorAndReject(ctx, value);
+        }
+    }
+    // 同步迭代器无 mapfn 时也要 Await 每个值；异步迭代器无 mapfn 时直接使用。
+    if (mapping || localNumber(ctx, "__async") == 0.0) {
+        PinGuard pinMapped(value);
+        return awaitStage(ctx, 2, value);
+    }
+    return iteratorStoreAndContinue(ctx, value);
+}
+
+Value* arrayFromAsyncAfterNext(IContext* ctx, CoroutineData* co) {
+    Value* sent = co->sentValue;
+    if (detail::isErrorValue(sent)) return closeIteratorAndReject(ctx, sent);
+    return processIteratorNext(ctx, sent);
+}
+
+Value* arrayFromAsyncAfterMappedIterator(IContext* ctx, CoroutineData* co) {
+    Value* sent = co->sentValue;
+    if (detail::isErrorValue(sent)) return closeIteratorAndReject(ctx, sent);
+    return iteratorStoreAndContinue(ctx, sent);
+}
+
+Value* arrayLikeGetAndAwait(IContext* ctx, double k);
+Value* arrayLikeStoreAndContinue(IContext* ctx, Value* value);
+
+Value* arrayLikeStoreAndContinue(IContext* ctx, Value* value) {
+    Value* result = loadNativeLocal(ctx, "__result");
+    double k = localNumber(ctx, "__k");
+    if (Value* err = createData(ctx, result, indexKeyFromDouble(ctx, k), value)) {
+        return err;
+    }
+    k += 1.0;
+    storeNativeLocal(ctx, "__k", ctx->createNumber(k));
+
+    const double len = localNumber(ctx, "__len");
+    if (k < len) return arrayLikeGetAndAwait(ctx, k);
+
+    Value* lenRes =
+        ctx->setProperty(result, "length", ctx->createNumber(len));
+    return detail::isErrorValue(lenRes) ? lenRes : result;
+}
+
+Value* arrayLikeGetAndAwait(IContext* ctx, double k) {
+    Value* arrayLike = loadNativeLocal(ctx, "__arrayLike");
+    Value* value = ctx->getProperty(arrayLike, indexKeyFromDouble(ctx, k));
+    if (detail::isErrorValue(value)) return value;
+    // array-like 的元素先 Await，再交给 mapfn。
+    return awaitStage(ctx, 3, value);
+}
+
+Value* arrayFromAsyncAfterItemAwait(IContext* ctx, CoroutineData* co) {
+    Value* sent = co->sentValue;
+    if (detail::isErrorValue(sent)) return sent;
+    if (localNumber(ctx, "__mapping") == 0.0) {
+        return arrayLikeStoreAndContinue(ctx, sent);
+    }
+    Value* mapfn = loadNativeLocal(ctx, "__mapfn");
+    Value* thisArg = loadNativeLocal(ctx, "__thisArg");
+    const double k = localNumber(ctx, "__k");
+    Value* callArgs[2] = {sent, ctx->createNumber(k)};
+    Value* mapped = ctx->call(mapfn, thisArg, 2, callArgs);
+    if (detail::isErrorValue(mapped)) return mapped;
+    return awaitStage(ctx, 4, mapped);
+}
+
+Value* arrayFromAsyncAfterMappedArrayLike(IContext* ctx, CoroutineData* co) {
+    Value* sent = co->sentValue;
+    if (detail::isErrorValue(sent)) return sent;
+    return arrayLikeStoreAndContinue(ctx, sent);
+}
+
+Value* arrayFromAsyncStart(IContext* ctx, Value* self, size_t argc,
+                           Value* argv[]) {
+    Value* items = argOrUndefined(ctx, argc, argv, 0);
+    Value* mapfn = argOrUndefined(ctx, argc, argv, 1);
+    const bool mapping = mapfn->type()->kind() != TypeKind::Undefined;
+    if (mapping && !detail::isCallable(mapfn)) {
+        return detail::typeError(
+            ctx, "Array.fromAsync map function is not callable");
+    }
+    Value* thisArg = argOrUndefined(ctx, argc, argv, 2);
+    storeNativeLocal(ctx, "__mapping", ctx->createNumber(mapping ? 1.0 : 0.0));
+    storeNativeLocal(ctx, "__mapfn", mapfn);
+    storeNativeLocal(ctx, "__thisArg", thisArg);
+    storeNativeLocal(ctx, "__k", ctx->createNumber(0.0));
+
+    const bool useDefault = !detail::isConstructor(self);
+
+    Value* asyncMethod = ctx->getProperty(
+        items, ctx->getWellKnownSymbol(WellKnownSymbol::AsyncIterator));
+    if (detail::isErrorValue(asyncMethod)) return asyncMethod;
+    const bool async = asyncMethod->type()->kind() != TypeKind::Undefined &&
+                       asyncMethod->type()->kind() != TypeKind::Null;
+
+    Value* iterator = nullptr;
+    if (async) {
+        if (!detail::isCallable(asyncMethod)) {
+            return detail::typeError(ctx,
+                                     "Symbol.asyncIterator is not a function");
+        }
+        iterator = ctx->call(asyncMethod, items, 0, nullptr);
+        if (detail::isErrorValue(iterator)) return iterator;
+        if (!detail::isObjectKind(iterator->type()->kind())) {
+            return detail::typeError(ctx, "iterator result is not an object");
+        }
+    } else {
+        Value* syncMethod = ctx->getProperty(
+            items, ctx->getWellKnownSymbol(WellKnownSymbol::Iterator));
+        if (detail::isErrorValue(syncMethod)) return syncMethod;
+        if (syncMethod->type()->kind() != TypeKind::Undefined &&
+            syncMethod->type()->kind() != TypeKind::Null) {
+            if (!detail::isCallable(syncMethod)) {
+                return detail::typeError(
+                    ctx, "Symbol.iterator is not a function");
+            }
+            iterator = ctx->call(syncMethod, items, 0, nullptr);
+            if (detail::isErrorValue(iterator)) return iterator;
+            if (!detail::isObjectKind(iterator->type()->kind())) {
+                return detail::typeError(ctx,
+                                         "iterator result is not an object");
+            }
+        }
+    }
+
+    if (iterator != nullptr) {
+        Value* result =
+            useDefault ? ctx->createArray() : ctx->construct(self, 0, nullptr);
+        if (detail::isErrorValue(result)) return result;
+        storeNativeLocal(ctx, "__result", result);
+        storeNativeLocal(ctx, "__iterator", iterator);
+        storeNativeLocal(ctx, "__async",
+                         ctx->createNumber(async ? 1.0 : 0.0));
+        Value* nextResult = detail::iteratorNext(ctx, iterator);
+        if (detail::isErrorValue(nextResult)) {
+            return closeIteratorAndReject(ctx, nextResult);
+        }
+        if (async) return awaitStage(ctx, 1, nextResult);
+        return processIteratorNext(ctx, nextResult);
+    }
+
+    Value* arrayLike = toObject(ctx, items, "fromAsync");
+    if (detail::isErrorValue(arrayLike)) return arrayLike;
+    storeNativeLocal(ctx, "__arrayLike", arrayLike);
+
+    // ToLength（§7.1.20）：上限 2^53-1；ArrayCreate 再对 > 2^32-1 抛 RangeError。
+    Value* lenV = ctx->getProperty(arrayLike, "length");
+    if (detail::isErrorValue(lenV)) return lenV;
+    Value* nv = detail::toNumberValue(ctx, lenV);
+    if (detail::isErrorValue(nv)) return nv;
+    const double rawLen = static_cast<NumberData*>(nv->data())->value;
+    constexpr double kMaxSafeInteger = 9007199254740991.0;
+    double len = 0.0;
+    if (!std::isnan(rawLen) && rawLen > 0.0) {
+        len = rawLen > kMaxSafeInteger ? kMaxSafeInteger : std::floor(rawLen);
+    }
+    Value* lenValue = ctx->createNumber(len);
+    Value* result = useDefault ? arrayCreateLength(ctx, len)
+                               : ctx->construct(self, 1, &lenValue);
+    if (detail::isErrorValue(result)) return result;
+    storeNativeLocal(ctx, "__result", result);
+    storeNativeLocal(ctx, "__len", ctx->createNumber(len));
+    if (len == 0.0) {
+        Value* lenRes =
+            ctx->setProperty(result, "length", ctx->createNumber(0.0));
+        return detail::isErrorValue(lenRes) ? lenRes : result;
+    }
+    return arrayLikeGetAndAwait(ctx, 0.0);
+}
+
+Value* arrayFromAsync(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
+    CoroutineData* co = asCoroutine(ctx->getCurrentCoroutine());
+    switch (co->resumePoint) {
+        case 0:
+            return arrayFromAsyncStart(ctx, self, argc, argv);
+        case 1:
+            return arrayFromAsyncAfterNext(ctx, co);
+        case 2:
+            return arrayFromAsyncAfterMappedIterator(ctx, co);
+        case 3:
+            return arrayFromAsyncAfterItemAwait(ctx, co);
+        case 4:
+            return arrayFromAsyncAfterMappedArrayLike(ctx, co);
+        case 5:
+            return loadNativeLocal(ctx, "__pendingError");
+        default:
+            return ctx->createUndefined();
+    }
+}
+
 // Array.of(...items)（ES2024 §23.1.2.3）
 Value* arrayOf(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
     Value* arrayCtor = ctx->global()->lookup("Array");
@@ -1515,11 +1786,13 @@ void bindGlobal(IContext* ctx, std::string_view name, Value* v) {
 
 // 定义 prototype 方法（writable/不可枚举/可配置，与 ES 一致）
 bool defineMethod(IContext* ctx, Value* target, const char* name, NativeFn fn,
-                  size_t minArgc, bool strict = false, int lengthOverride = -1) {
+                  size_t minArgc, bool strict = false, int lengthOverride = -1,
+                  bool asyncNative = false) {
     // 内建方法：不可构造、无自有 prototype。
     FunctionCreateOptions opts;
     opts.constructible = false;
     opts.hasPrototypeProperty = false;
+    opts.asyncNative = asyncNative;
     Value* f = ctx->createNativeFunction(fn, minArgc, {}, opts);
     if (f == ctx->oomValue()) return false;
     ctx->setFunctionName(f, name);
@@ -1570,6 +1843,10 @@ bool registerArrayBuiltins(IContext* ctx) {
     // —— 3. Array 静态方法 ——
     if (!defineMethod(ctx, arrayFn, "isArray", arrayIsArray, 1)) return false;
     if (!defineMethod(ctx, arrayFn, "from", arrayFrom, 0, false, 1)) return false;
+    if (!defineMethod(ctx, arrayFn, "fromAsync", arrayFromAsync, 0,
+                      /*strict=*/true, 1, /*asyncNative=*/true)) {
+        return false;
+    }
     if (!defineMethod(ctx, arrayFn, "of", arrayOf, 0, false, 0)) return false;
     // Array[@@species]：getter 返回 this（§23.1.2.5）。
     {
