@@ -171,7 +171,6 @@ std::vector<std::string> defaultSkipFeatures() {
         "immutable-arraybuffer",
         "Float16Array",
         "json-parse-with-source",
-        "regexp-duplicate-named-groups",
         "well-formed-unicode-strings",
         "cross-realm",
         "IsHTMLDDA",

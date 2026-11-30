@@ -26,6 +26,7 @@ bool supportsPikeVM(const Program& program) {
     for (const Instruction& instruction : program.instructions) {
         switch (instruction.op) {
             case OpCode::Backref:
+            case OpCode::BackrefList:
             case OpCode::Lookahead:
             case OpCode::Lookbehind:
                 return false;
@@ -386,7 +387,20 @@ bool RegexPikeVM::addThread(std::vector<Thread>& list, Visited& visited,
                 best = std::move(current);
                 matched = true;
                 return true;
+            case OpCode::ResetCaptures:
+                for (std::uint32_t group = instruction.a;
+                     group <= instruction.b; ++group) {
+                    const std::size_t slot = static_cast<std::size_t>(group) * 2;
+                    if (slot < current.captures.size())
+                        current.captures[slot] = kUnset;
+                    if (slot + 1 < current.captures.size())
+                        current.captures[slot + 1] = kUnset;
+                }
+                current.pc += 1;
+                stack.push_back(std::move(current));
+                break;
             case OpCode::Backref:
+            case OpCode::BackrefList:
             case OpCode::Lookahead:
             case OpCode::Lookbehind:
                 // supportsPikeVM 已排除；防御性忽略。

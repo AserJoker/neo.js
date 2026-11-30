@@ -16,6 +16,8 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace neo::regex {
@@ -78,6 +80,16 @@ private:
 
     void fail(std::size_t offset, std::string message);
     void validateBackrefs();
+    // 同名组只允许出现在互斥的 Alternative 中；返回 false 时已记录错误。
+    bool checkDuplicateName(const std::string& name, std::size_t offset);
+
+    // 已解析的命名组定义（源码顺序），path 为 (disjunction id, alternative
+    // index) 的嵌套路径，用于判断两个同名组是否可能同时参与匹配。
+    struct NamedGroupDef {
+        std::string name;
+        std::uint32_t index = 0;
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> path;
+    };
 
     std::string_view pattern_;
     std::size_t pos_ = 0;
@@ -87,7 +99,10 @@ private:
     bool failed_ = false;
     std::optional<CompileError> error_;
     std::uint32_t captureCount_ = 0;
-    std::unordered_map<std::string, std::uint32_t> namedGroups_;
+    std::vector<NamedGroupDef> namedGroupDefs_;
+    std::unordered_set<std::string> namedGroupNames_;
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> altPath_;
+    std::uint32_t disjunctionCounter_ = 0;
     std::vector<BackrefRef> backrefs_;
     // Annex B 下把裸 \k 当字面量的位置；若模式含命名组则应为语法错误。
     std::vector<std::size_t> bareKOffsets_;

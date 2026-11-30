@@ -67,16 +67,36 @@ ParseResult RegexParser::parse() {
     }
     result.root = std::move(root);
     result.captureCount = captureCount_;
-    result.namedGroups = std::move(namedGroups_);
+    // 按名字首次出现顺序聚合组编号。
+    for (const NamedGroupDef& def : namedGroupDefs_) {
+        NamedGroupInfo* info = nullptr;
+        for (NamedGroupInfo& existing : result.namedGroups) {
+            if (existing.name == def.name) {
+                info = &existing;
+                break;
+            }
+        }
+        if (info == nullptr) {
+            result.namedGroups.push_back(NamedGroupInfo{def.name, {}});
+            info = &result.namedGroups.back();
+        }
+        info->indices.push_back(def.index);
+    }
     return result;
 }
 
 NodePtr RegexParser::parseDisjunction() {
     auto disjunction = std::make_unique<Disjunction>(here());
+    const std::uint32_t id = disjunctionCounter_++;
+    altPath_.push_back({id, 0});
     disjunction->alternatives.push_back(parseAlternative());
+    altPath_.pop_back();
     if (failed_) return nullptr;
+    std::uint32_t alternative = 1;
     while (eat('|')) {
+        altPath_.push_back({id, alternative++});
         disjunction->alternatives.push_back(parseAlternative());
+        altPath_.pop_back();
         if (failed_) return nullptr;
     }
     return disjunction;
@@ -317,11 +337,10 @@ NodePtr RegexParser::parseGroup() {
         kind == Group::Kind::NamedCapturing) {
         group->captureIndex = ++captureCount_;
         if (kind == Group::Kind::NamedCapturing) {
-            if (namedGroups_.find(name) != namedGroups_.end()) {
-                fail(start, "Duplicate capture group name");
-                return nullptr;
-            }
-            namedGroups_.emplace(name, group->captureIndex);
+            if (!checkDuplicateName(name, start)) return nullptr;
+            namedGroupNames_.insert(name);
+            namedGroupDefs_.push_back(
+                NamedGroupDef{name, group->captureIndex, altPath_});
             group->name = std::move(name);
         }
     }
@@ -1525,19 +1544,43 @@ RegexParser::QuantResult RegexParser::tryParseQuantifierSpec(
     return QuantResult::Spec;
 }
 
+bool RegexParser::checkDuplicateName(const std::string& name,
+                                     std::size_t offset) {
+    for (const NamedGroupDef& def : namedGroupDefs_) {
+        if (def.name != name) continue;
+        // 两条路径在某个 Disjunction 上分属不同 Alternative 才互斥；
+        // 若一方是另一方的前缀，则两组可能同时参与匹配，属语法错误。
+        const std::size_t common =
+            def.path.size() < altPath_.size() ? def.path.size()
+                                              : altPath_.size();
+        bool distinct = false;
+        for (std::size_t i = 0; i < common; ++i) {
+            if (def.path[i] != altPath_[i]) {
+                distinct = true;
+                break;
+            }
+        }
+        if (!distinct) {
+            fail(offset, "Duplicate capture group name");
+            return false;
+        }
+    }
+    return true;
+}
+
 void RegexParser::validateBackrefs() {
     if (failed_) return;
-    if (!namedGroups_.empty() && !bareKOffsets_.empty()) {
+    if (!namedGroupNames_.empty() && !bareKOffsets_.empty()) {
         fail(bareKOffsets_.front(), "Invalid named reference");
         return;
     }
     for (const BackrefRef& ref : backrefs_) {
         if (!ref.name.empty()) {
-            if (namedGroups_.find(ref.name) == namedGroups_.end()) {
+            if (namedGroupNames_.find(ref.name) == namedGroupNames_.end()) {
                 // Annex B：模式中完全没有命名组时，\k<name> 退化为字面量
                 // "k<name>"；存在命名组则仍是无效引用。
                 if (!(flags_.unicode || flags_.unicodeSets) && dialect_.annexB &&
-                    namedGroups_.empty() && ref.node != nullptr) {
+                    namedGroupNames_.empty() && ref.node != nullptr) {
                     ref.node->literal = true;
                     ref.node->literalText = "k<" + ref.name + ">";
                     continue;

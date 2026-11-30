@@ -261,6 +261,42 @@ TEST(RegexVMTest, BackreferenceToUnmatchedGroupMatchesEmpty) {
     expectMatch(f.exec(compiled, "b"), 0, 1);
 }
 
+TEST(RegexVMTest, DuplicateNamedGroupsMatchFirstParticipatingGroup) {
+    Fixture f;
+    auto compiled = f.compile("(?<x>a)|(?<x>b)");
+
+    MatchResult first = f.exec(compiled, "bab");
+    expectMatch(first, 0, 1);
+    ASSERT_EQ(first.captures.size(), 3u);
+    EXPECT_FALSE(first.captures[1].matched);
+    expectCapture(first, 2, 0, 1);
+
+    auto reversed = f.compile("(?<x>b)|(?<x>a)");
+    MatchResult result = f.exec(reversed, "bab");
+    expectMatch(result, 0, 1);
+    expectCapture(result, 1, 0, 1);
+    EXPECT_FALSE(result.captures[2].matched);
+}
+
+TEST(RegexVMTest, DuplicateNamedBackreferenceUsesParticipatingGroup) {
+    Fixture f;
+    auto compiled = f.compile("(?:(?<x>a)|(?<x>b))\\k<x>");
+    expectMatch(f.exec(compiled, "aa"), 0, 2);
+    expectMatch(f.exec(compiled, "bb"), 0, 2);
+    EXPECT_FALSE(f.exec(compiled, "ab").matched());
+}
+
+TEST(RegexVMTest, QuantifierResetsDuplicateNamedCaptures) {
+    Fixture f;
+    auto compiled = f.compile("(?:(?:(?<x>a)|(?<x>b))\\k<x>){2}");
+    MatchResult result = f.exec(compiled, "aabb");
+    expectMatch(result, 0, 4);
+    ASSERT_EQ(result.captures.size(), 3u);
+    // 第二轮重置了第一轮的捕获，只剩最后参与的组 2。
+    EXPECT_FALSE(result.captures[1].matched);
+    expectCapture(result, 2, 2, 3);
+}
+
 TEST(RegexVMTest, Lookahead) {
     Fixture f;
     expectMatch(f.exec(f.compile("a(?=b)"), "ab"), 0, 1);

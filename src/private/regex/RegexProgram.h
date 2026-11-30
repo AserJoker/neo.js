@@ -8,6 +8,7 @@
 #ifndef NEO_REGEX_PROGRAM_H
 #define NEO_REGEX_PROGRAM_H
 
+#include "regex/RegexAst.h"
 #include "regex/RegexFlags.h"
 
 #include <cstdint>
@@ -36,6 +37,8 @@ enum class OpCode : std::uint8_t {
     IncCounter,  // a = scratch 槽
     CounterLt,   // a = scratch 槽，b = 上界，c = 目标 pc（槽 < 上界时跳转）
     Backref,     // a = 捕获组编号（1-based）
+    BackrefList, // a = backrefGroups 下标：按顺序取首个已参与匹配的组
+    ResetCaptures,  // a = from 组号，b = to 组号（1-based 闭区间）
     Lookahead,   // a = subPrograms 下标，b = 1 表示否定
     Lookbehind,  // a = subPrograms 下标，b = 1 表示否定
     Match,
@@ -84,7 +87,9 @@ struct Program {
     std::uint32_t scratchCount = 0;
     std::vector<ScratchKind> scratchKinds;
     std::vector<std::uint32_t> scratchLimits;  // Counter 的钳制上界
-    std::unordered_map<std::string, std::uint32_t> namedGroups;
+    std::vector<NamedGroupInfo> namedGroups;
+    // BackrefList 指令引用的组编号列表（按源码顺序）。
+    std::vector<std::vector<std::uint32_t>> backrefGroups;
     std::vector<Instruction> instructions;
     std::vector<CharClassTable> classes;
     std::vector<SubProgram> subPrograms;

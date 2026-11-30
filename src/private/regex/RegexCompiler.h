@@ -46,6 +46,9 @@ private:
     void compilePropertyEscape(const PropertyEscape& node);
     void compileQuantifier(const Quantifier& node);
     void compileAssertion(const Assertion& node);
+    // 收集子树内捕获组编号的闭区间；无捕获组时返回 false。
+    static bool collectCaptureRange(const Node& node, std::uint32_t& lo,
+                                    std::uint32_t& hi);
 
     void appendRange(CharClassTable& table, std::uint32_t from,
                      std::uint32_t to);

@@ -223,13 +223,18 @@ Value* makeGroups(IContext* ctx, const RegExpData& data,
     // groups 匿名：循环内 captureValue/defineProperty 都会分配。
     PinGuard pinGroups(groups);
     for (const auto& entry : data.program->namedGroups) {
-        const std::size_t index = entry.second;
-        Value* value = index < result.captures.size()
-                           ? captureValue(ctx, subject, result.captures[index])
-                           : undefinedOf(ctx);
-        if (isError(value)) return value;
+        // 同名多组：取源码顺序中首个已参与匹配的组。
+        Value* value = undefinedOf(ctx);
+        for (const std::uint32_t index : entry.indices) {
+            if (index < result.captures.size() &&
+                result.captures[index].matched) {
+                value = captureValue(ctx, subject, result.captures[index]);
+                if (isError(value)) return value;
+                break;
+            }
+        }
         PinGuard pinValue(value);
-        Value* r = ctx->defineProperty(groups, entry.first, value, true, true,
+        Value* r = ctx->defineProperty(groups, entry.name, value, true, true,
                                        true);
         if (isError(r)) return r;
     }
@@ -265,23 +270,25 @@ Value* makeIndices(IContext* ctx, const RegExpData& data,
         if (groups == ctx->oomValue()) return groups;
         PinGuard pinGroups(groups);
         for (const auto& entry : data.program->namedGroups) {
-            const std::size_t index = entry.second;
             Value* value = undefinedOf(ctx);
-            if (index < result.captures.size() &&
-                result.captures[index].matched) {
-                const regex::Capture& capture = result.captures[index];
-                value = ctx->createArray();
-                if (value == ctx->oomValue()) return value;
-                if (isError(ctx->arrayAppend(
-                        value, ctx->createNumber(
-                                   static_cast<double>(capture.start)))))
-                    return ctx->oomValue();
-                if (isError(ctx->arrayAppend(
-                        value, ctx->createNumber(
-                                   static_cast<double>(capture.end)))))
-                    return ctx->oomValue();
+            for (const std::uint32_t index : entry.indices) {
+                if (index < result.captures.size() &&
+                    result.captures[index].matched) {
+                    const regex::Capture& capture = result.captures[index];
+                    value = ctx->createArray();
+                    if (value == ctx->oomValue()) return value;
+                    if (isError(ctx->arrayAppend(
+                            value, ctx->createNumber(
+                                       static_cast<double>(capture.start)))))
+                        return ctx->oomValue();
+                    if (isError(ctx->arrayAppend(
+                            value, ctx->createNumber(
+                                       static_cast<double>(capture.end)))))
+                        return ctx->oomValue();
+                    break;
+                }
             }
-            Value* r = ctx->defineProperty(groups, entry.first, value, true,
+            Value* r = ctx->defineProperty(groups, entry.name, value, true,
                                            true, true);
             if (isError(r)) return r;
         }

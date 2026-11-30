@@ -176,10 +176,18 @@ struct Quantifier final : Node {
     bool greedy;
 };
 
+// 同名捕获组可出现在不同的 Alternative 中（regexp-duplicate-named-groups）。
+// indices 按源码顺序记录该名字对应的全部组编号。
+struct NamedGroupInfo {
+    std::string name;
+    std::vector<std::uint32_t> indices;
+};
+
 struct ParseResult {
     NodePtr root;
     std::uint32_t captureCount = 0;  // 捕获组数量（不含整体匹配 group 0）
-    std::unordered_map<std::string, std::uint32_t> namedGroups;
+    // 按名字首次出现顺序排列。
+    std::vector<NamedGroupInfo> namedGroups;
     std::optional<CompileError> error;
 
     bool ok() const { return root != nullptr && !error.has_value(); }

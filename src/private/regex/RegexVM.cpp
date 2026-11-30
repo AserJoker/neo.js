@@ -317,6 +317,63 @@ bool RegexVM::execute(const std::vector<Instruction>& instructions,
                 }
                 break;
             }
+            case OpCode::BackrefList: {
+                // 同名多组：取源码顺序中首个已参与匹配的组；都未参与则
+                // 按空串处理。
+                bool ok = true;
+                const auto& groups = program_.backrefGroups[instruction.a];
+                std::size_t begin = kUnset;
+                std::size_t end = kUnset;
+                for (const std::uint32_t group : groups) {
+                    if (group == 0 || group > program_.captureCount) continue;
+                    if (captures[group * 2] != kUnset &&
+                        captures[group * 2 + 1] != kUnset) {
+                        begin = captures[group * 2];
+                        end = captures[group * 2 + 1];
+                        break;
+                    }
+                }
+                if (begin != kUnset && end != kUnset) {
+                    const std::size_t length = end - begin;
+                    if (pos + length > subject_.size()) {
+                        ok = false;
+                    } else {
+                        for (std::size_t i = 0; i < length; ++i) {
+                            if (!matchChar(subject_[pos + i],
+                                           subject_[begin + i], ignoreCase)) {
+                                ok = false;
+                                break;
+                            }
+                        }
+                        if (ok) pos += length;
+                    }
+                }
+                if (ok) {
+                    ++pc;
+                } else if (!backtrack()) {
+                    return false;
+                }
+                break;
+            }
+            case OpCode::ResetCaptures: {
+                for (std::uint32_t group = instruction.a;
+                     group <= instruction.b; ++group) {
+                    const std::size_t slot = static_cast<std::size_t>(group) * 2;
+                    if (captures[slot] != kUnset) {
+                        undo.push_back(Undo{static_cast<std::uint32_t>(slot),
+                                            captures[slot]});
+                        captures[slot] = kUnset;
+                    }
+                    if (captures[slot + 1] != kUnset) {
+                        undo.push_back(
+                            Undo{static_cast<std::uint32_t>(slot + 1),
+                                 captures[slot + 1]});
+                        captures[slot + 1] = kUnset;
+                    }
+                }
+                ++pc;
+                break;
+            }
             case OpCode::Lookahead: {
                 const SubProgram& sub =
                     program_.subPrograms[instruction.a];

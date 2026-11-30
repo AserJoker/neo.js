@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <string>
@@ -384,12 +385,25 @@ void RegexCompiler::compileBackreference(const Backreference& node) {
     }
     std::uint32_t index = node.index;
     if (index == 0) {
-        auto it = program_.namedGroups.find(node.name);
-        if (it == program_.namedGroups.end()) {
+        const NamedGroupInfo* info = nullptr;
+        for (const NamedGroupInfo& candidate : program_.namedGroups) {
+            if (candidate.name == node.name) {
+                info = &candidate;
+                break;
+            }
+        }
+        if (info == nullptr || info->indices.empty()) {
             error(node, "compiler: unknown named capture");
             return;
         }
-        index = it->second;
+        if (info->indices.size() > 1) {
+            // 同名多组：匹配时取首个已参与匹配的组。
+            program_.backrefGroups.push_back(info->indices);
+            emit(OpCode::BackrefList,
+                 static_cast<std::uint32_t>(program_.backrefGroups.size() - 1));
+            return;
+        }
+        index = info->indices.front();
     }
     emit(OpCode::Backref, index);
 }
@@ -482,8 +496,57 @@ bool RegexCompiler::resolveProperty(std::string_view name,
                                   name.substr(equals + 1), property);
 }
 
+bool RegexCompiler::collectCaptureRange(const Node& node, std::uint32_t& lo,
+                                        std::uint32_t& hi) {
+    bool found = false;
+    auto merge = [&](std::uint32_t index) {
+        if (index == 0) return;
+        if (!found) {
+            lo = hi = index;
+            found = true;
+        } else {
+            if (index < lo) lo = index;
+            if (index > hi) hi = index;
+        }
+    };
+    std::function<void(const Node&)> walk = [&](const Node& current) {
+        switch (current.kind) {
+            case NodeKind::Group: {
+                const auto& group = static_cast<const Group&>(current);
+                merge(group.captureIndex);
+                if (group.body) walk(*group.body);
+                break;
+            }
+            case NodeKind::Quantifier:
+                if (static_cast<const Quantifier&>(current).atom)
+                    walk(*static_cast<const Quantifier&>(current).atom);
+                break;
+            case NodeKind::Disjunction:
+                for (const NodePtr& alternative :
+                     static_cast<const Disjunction&>(current).alternatives)
+                    if (alternative) walk(*alternative);
+                break;
+            case NodeKind::Alternative:
+                for (const NodePtr& term :
+                     static_cast<const Alternative&>(current).terms)
+                    if (term) walk(*term);
+                break;
+            default:
+                break;
+        }
+    };
+    walk(node);
+    return found;
+}
+
 void RegexCompiler::compileQuantifier(const Quantifier& node) {
     if (!node.atom) return;
+
+    // 量词每轮开始时重置原子内部的捕获组（RepeatMatcher 语义）。
+    std::uint32_t captureLo = 0;
+    std::uint32_t captureHi = 0;
+    const bool resetCaptures =
+        collectCaptureRange(*node.atom, captureLo, captureHi);
 
     const std::uint32_t counter = scratchCount_++;
     const std::uint32_t progress = scratchCount_++;
@@ -518,6 +581,7 @@ void RegexCompiler::compileQuantifier(const Quantifier& node) {
 
     const std::uint32_t split = emit(OpCode::Split, 0, 0);
     const std::uint32_t body = here();
+    if (resetCaptures) emit(OpCode::ResetCaptures, captureLo, captureHi);
     emit(OpCode::Mark, progress);
     compileNode(*node.atom);
     if (failed_) return;
@@ -527,6 +591,7 @@ void RegexCompiler::compileQuantifier(const Quantifier& node) {
 
     const std::uint32_t mandatory = here();
     patchC(toMandatory, mandatory);
+    if (resetCaptures) emit(OpCode::ResetCaptures, captureLo, captureHi);
     compileNode(*node.atom);
     if (failed_) return;
     emit(OpCode::IncCounter, counter);

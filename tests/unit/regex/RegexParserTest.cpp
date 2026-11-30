@@ -141,9 +141,10 @@ TEST(RegexParserTest, CountsCapturesAndNamedGroups) {
     CompileResult result = f.compile("(a)(?:b)(?<name>c)");
     ASSERT_TRUE(result.ok());
     EXPECT_EQ(result.program->captureCount, 2u);
-    auto it = result.program->namedGroups.find("name");
-    ASSERT_NE(it, result.program->namedGroups.end());
-    EXPECT_EQ(it->second, 2u);
+    ASSERT_EQ(result.program->namedGroups.size(), 1u);
+    EXPECT_EQ(result.program->namedGroups.front().name, "name");
+    ASSERT_EQ(result.program->namedGroups.front().indices.size(), 1u);
+    EXPECT_EQ(result.program->namedGroups.front().indices.front(), 2u);
 }
 
 TEST(RegexParserTest, ParsesQuantifiers) {
@@ -195,6 +196,33 @@ TEST(RegexParserTest, RejectsQuantifierOutOfOrder) {
 TEST(RegexParserTest, RejectsDuplicateNamedGroup) {
     Fixture f;
     expectError(f.compile("(?<x>a)(?<x>b)"), "Duplicate capture group name");
+    // 嵌套：外层 Alternative 与内层同名组可同时参与匹配。
+    expectError(f.compile("((?<x>a)|b)(?<x>c)"),
+                "Duplicate capture group name");
+}
+
+TEST(RegexParserTest, AllowsDuplicateNamedGroupInDistinctAlternatives) {
+    Fixture f;
+    CompileResult result = f.compile("(?<x>a)|(?<x>b)");
+    ASSERT_TRUE(result.ok());
+    ASSERT_EQ(result.program->namedGroups.size(), 1u);
+    const auto& info = result.program->namedGroups.front();
+    EXPECT_EQ(info.name, "x");
+    ASSERT_EQ(info.indices.size(), 2u);
+    EXPECT_EQ(info.indices[0], 1u);
+    EXPECT_EQ(info.indices[1], 2u);
+}
+
+TEST(RegexParserTest, NamedGroupOrderFollowsFirstOccurrence) {
+    Fixture f;
+    CompileResult result = f.compile("(?<y>a)(?<x>a)|(?<x>b)(?<y>b)");
+    ASSERT_TRUE(result.ok());
+    ASSERT_EQ(result.program->namedGroups.size(), 2u);
+    EXPECT_EQ(result.program->namedGroups[0].name, "y");
+    EXPECT_EQ(result.program->namedGroups[1].name, "x");
+    ASSERT_EQ(result.program->namedGroups[0].indices.size(), 2u);
+    EXPECT_EQ(result.program->namedGroups[0].indices[0], 1u);
+    EXPECT_EQ(result.program->namedGroups[0].indices[1], 4u);
 }
 
 TEST(RegexParserTest, RejectsUnknownNamedBackreference) {
