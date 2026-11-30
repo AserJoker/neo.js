@@ -367,6 +367,75 @@ TEST(CollectionTest, WeakMapGetOrInsert) {
                                 f.ctx->createNumber(1.0), f.ctx->createNumber(2.0))));
 }
 
+TEST(CollectionTest, SetMethodsCombineSets) {
+    Fixture f;
+    Value* s1 = f.construct("Set");
+    Value* s2 = f.construct("Set");
+    for (double v : {1.0, 2.0, 3.0}) f.call1(s1, "add", f.ctx->createNumber(v));
+    for (double v : {2.0, 3.0, 4.0}) f.call1(s2, "add", f.ctx->createNumber(v));
+
+    auto contents = [&](Value* set) {
+        Value* arr = f.drain(f.call(set, "values"));
+        return numbers(arr);
+    };
+
+    Value* uni = f.call1(s1, "union", s2);
+    EXPECT_EQ(contents(uni), (std::vector<double>{1, 2, 3, 4}));
+    Value* inter = f.call1(s1, "intersection", s2);
+    EXPECT_EQ(contents(inter), (std::vector<double>{2, 3}));
+    Value* diff = f.call1(s1, "difference", s2);
+    EXPECT_EQ(contents(diff), (std::vector<double>{1}));
+    Value* sym = f.call1(s1, "symmetricDifference", s2);
+    EXPECT_EQ(contents(sym), (std::vector<double>{1, 4}));
+    // 原集合不变
+    EXPECT_EQ(contents(s1), (std::vector<double>{1, 2, 3}));
+}
+
+TEST(CollectionTest, SetMethodsPredicates) {
+    Fixture f;
+    Value* s1 = f.construct("Set");
+    Value* s2 = f.construct("Set");
+    Value* s3 = f.construct("Set");
+    for (double v : {1.0, 2.0}) f.call1(s1, "add", f.ctx->createNumber(v));
+    for (double v : {1.0, 2.0, 3.0}) f.call1(s2, "add", f.ctx->createNumber(v));
+    for (double v : {7.0}) f.call1(s3, "add", f.ctx->createNumber(v));
+
+    EXPECT_TRUE(boolOf(f.call1(s1, "isSubsetOf", s2)));
+    EXPECT_FALSE(boolOf(f.call1(s2, "isSubsetOf", s1)));
+    EXPECT_TRUE(boolOf(f.call1(s2, "isSupersetOf", s1)));
+    EXPECT_FALSE(boolOf(f.call1(s1, "isSupersetOf", s2)));
+    EXPECT_TRUE(boolOf(f.call1(s1, "isDisjointFrom", s3)));
+    EXPECT_FALSE(boolOf(f.call1(s1, "isDisjointFrom", s2)));
+}
+
+TEST(CollectionTest, SetMethodsAcceptSetLikeObject) {
+    Fixture f;
+    Value* set = f.construct("Set");
+    f.call1(set, "add", f.ctx->createNumber(1));
+
+    Value* arr = f.arrayOf({f.ctx->createNumber(2), f.ctx->createNumber(3)});
+    Value* keysImpl = f.ctx->createNativeFunction(
+        [](IContext* c, Value*, size_t argc, Value* argv[]) {
+            Value* target = argc > 0 ? argv[0] : c->createUndefined();
+            Value* fn = c->getProperty(target, "values");
+            return c->call(fn, target, 0, nullptr);
+        }, 0);
+    // keys 以 set-like 对象为 this 调用；用 bound 方式携带数组。
+    Value* boundKeys =
+        f.ctx->createBoundFunction(keysImpl, f.ctx->createUndefined(), 1, &arr);
+    Value* has = f.ctx->createNativeFunction(
+        [](IContext* c, Value*, size_t, Value*[]) { return c->createBoolean(false); },
+        1);
+    Value* like = f.ctx->createObject();
+    f.ctx->setProperty(like, "size", f.ctx->createNumber(2));
+    f.ctx->setProperty(like, "has", has);
+    f.ctx->setProperty(like, "keys", boundKeys);
+
+    Value* uni = f.call1(set, "union", like);
+    Value* out = f.drain(f.call(uni, "values"));
+    EXPECT_EQ(numbers(out), (std::vector<double>{1, 2, 3}));
+}
+
 TEST(CollectionTest, RequiresNew) {
     Fixture f;
     Value* mapCtor = f.ctor("Map");

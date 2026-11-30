@@ -461,6 +461,446 @@ Value* setForEach(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
     return ctx->createUndefined();
 }
 
+// —— Set 方法族（set-methods，ES2025 §24.2.3.10-.16）——
+
+// GetSetRecord（§24.2.3.1）：读取并校验 set-like 对象的 size/has/keys。
+struct SetRecord {
+    Value* setObject = nullptr;
+    double size = 0.0;
+    Value* has = nullptr;
+    Value* keys = nullptr;
+};
+
+Value* getSetRecord(IContext* ctx, Value* obj, SetRecord& out) {
+    if (!detail::isObjectKind(obj->type()->kind())) {
+        return detail::typeError(ctx, "Set method argument is not an object");
+    }
+    Value* rawSize = ctx->getProperty(obj, "size");
+    if (detail::isErrorValue(rawSize)) return rawSize;
+    PinGuard pinRawSize(rawSize);
+    Value* numSize = detail::toNumberValue(ctx, rawSize);
+    if (detail::isErrorValue(numSize)) return numSize;
+    const double n = static_cast<NumberData*>(numSize->data())->value;
+    if (std::isnan(n)) {
+        return detail::typeError(ctx, "Set-like size is NaN");
+    }
+    const double size = std::isinf(n) ? n : std::trunc(n);
+    if (size < 0.0) {
+        return detail::rangeError(ctx, "Set-like size is negative");
+    }
+    Value* has = ctx->getProperty(obj, "has");
+    if (detail::isErrorValue(has)) return has;
+    if (!detail::isCallable(has)) {
+        return detail::typeError(ctx, "Set-like has is not callable");
+    }
+    Value* keys = ctx->getProperty(obj, "keys");
+    if (detail::isErrorValue(keys)) return keys;
+    if (!detail::isCallable(keys)) {
+        return detail::typeError(ctx, "Set-like keys is not callable");
+    }
+    out.setObject = obj;
+    out.size = size;
+    out.has = has;
+    out.keys = keys;
+    return nullptr;
+}
+
+// GetIteratorFromMethod：以 setObject 为 this 调用 keys()，结果须为对象。
+Value* iteratorFromMethod(IContext* ctx, Value* obj, Value* method) {
+    Value* iter = ctx->call(method, obj, 0, nullptr);
+    if (detail::isErrorValue(iter)) return iter;
+    if (!detail::isObjectKind(iter->type()->kind())) {
+        return detail::typeError(ctx, "Set-like keys did not return an object");
+    }
+    return iter;
+}
+
+// GetIteratorDirect 语义：next 只读取一次，后续迭代复用同一函数。
+struct CachedIterator {
+    Value* iterator = nullptr;
+    Value* next = nullptr;
+};
+
+Value* openCachedIterator(IContext* ctx, Value* obj, Value* method,
+                          CachedIterator& out) {
+    Value* iter = iteratorFromMethod(ctx, obj, method);
+    if (detail::isErrorValue(iter)) return iter;
+    PinGuard pinIter(iter);
+    Value* next = ctx->getProperty(iter, "next");
+    if (detail::isErrorValue(next)) return next;
+    if (!detail::isCallable(next)) {
+        return detail::typeError(ctx, "iterator next is not a function");
+    }
+    out.iterator = iter;
+    out.next = next;
+    return nullptr;
+}
+
+// 取下一步：成功返回 nullptr 并写 done/value；出错返回错误值。
+Value* cachedIteratorStep(IContext* ctx, const CachedIterator& it, bool& done,
+                          Value*& value) {
+    Value* step = ctx->call(it.next, it.iterator, 0, nullptr);
+    if (detail::isErrorValue(step)) return step;
+    if (!detail::isObjectKind(step->type()->kind())) {
+        return detail::typeError(ctx, "iterator result is not an object");
+    }
+    PinGuard pinStep(step);
+    Value* err = nullptr;
+    done = detail::iteratorComplete(ctx, step, err);
+    if (err != nullptr) return err;
+    value = nullptr;
+    if (!done) {
+        value = detail::iteratorValue(ctx, step);
+        if (detail::isErrorValue(value)) return value;
+    }
+    return nullptr;
+}
+
+// 新建普通 Set（忽略 species / 子类），返回其 CollectionData 供直接填充。
+Value* createResultSet(IContext* ctx, CollectionData*& out) {
+    Value* result = ctx->createCollection(CollectionKind::Set);
+    if (detail::isErrorValue(result)) return result;
+    out = asCollection(result);
+    return result;
+}
+
+void copyLiveEntries(const CollectionData* from, CollectionData* to) {
+    for (const CollectionEntry& entry : from->entries) {
+        if (entry.key != nullptr) to->entries.push_back(entry);
+    }
+}
+
+void removeLiveEntry(CollectionData* d, Value* key) {
+    const size_t index = findEntry(d, key);
+    if (index != static_cast<size_t>(-1)) {
+        d->entries[index].key = nullptr;
+        d->entries[index].value = nullptr;
+    }
+}
+
+// 调用 otherRec.has(value) 并 ToBoolean；出错返回错误值。
+Value* setRecordHas(IContext* ctx, const SetRecord& rec, Value* value, bool& out) {
+    Value* args[1] = {value};
+    Value* r = ctx->call(rec.has, rec.setObject, 1, args);
+    if (detail::isErrorValue(r)) return r;
+    out = detail::toBoolean(r);
+    return nullptr;
+}
+
+// union(other)：复制 this，再追加 other.keys() 中尚不存在的值。
+Value* setUnion(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
+    CollectionData* d = nullptr;
+    if (Value* err = requireCollection(ctx, self, CollectionKind::Set, "union", d))
+        return err;
+    SetRecord rec;
+    if (Value* err = getSetRecord(ctx, argc > 0 ? argv[0] : ctx->createUndefined(),
+                                  rec))
+        return err;
+    PinGuard pinSetObject(rec.setObject);
+    PinGuard pinHas(rec.has);
+    PinGuard pinKeys(rec.keys);
+
+    CollectionData* resultData = nullptr;
+    Value* result = createResultSet(ctx, resultData);
+    if (detail::isErrorValue(result)) return result;
+    PinGuard pinResult(result);
+    copyLiveEntries(d, resultData);
+
+    CachedIterator it;
+    if (Value* err = openCachedIterator(ctx, rec.setObject, rec.keys, it)) {
+        return err;
+    }
+    PinGuard pinIter(it.iterator);
+    PinGuard pinNext(it.next);
+    for (;;) {
+        bool done = false;
+        Value* value = nullptr;
+        if (Value* err = cachedIteratorStep(ctx, it, done, value)) {
+            return detail::iteratorClose(ctx, it.iterator, err);
+        }
+        if (done) break;
+        PinGuard pinValue(value);
+        value = canonicalizeKey(ctx, value);
+        if (findEntry(resultData, value) == static_cast<size_t>(-1)) {
+            resultData->entries.push_back(CollectionEntry{value, value});
+        }
+    }
+    return result;
+}
+
+// intersection(other)：按较小的一侧选择 has 或 keys 路径。
+Value* setIntersection(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
+    CollectionData* d = nullptr;
+    if (Value* err =
+            requireCollection(ctx, self, CollectionKind::Set, "intersection", d))
+        return err;
+    SetRecord rec;
+    if (Value* err = getSetRecord(ctx, argc > 0 ? argv[0] : ctx->createUndefined(),
+                                  rec))
+        return err;
+    PinGuard pinSetObject(rec.setObject);
+    PinGuard pinHas(rec.has);
+    PinGuard pinKeys(rec.keys);
+
+    CollectionData* resultData = nullptr;
+    Value* result = createResultSet(ctx, resultData);
+    if (detail::isErrorValue(result)) return result;
+    PinGuard pinResult(result);
+
+    if (static_cast<double>(liveEntryCount(d)) <= rec.size) {
+        for (size_t i = 0; i < d->entries.size(); ++i) {
+            if (d->entries[i].key == nullptr) continue;
+            Value* value = d->entries[i].key;
+            PinGuard pinValue(value);
+            bool has = false;
+            if (Value* err = setRecordHas(ctx, rec, value, has)) return err;
+            if (!has) continue;
+            if (findEntry(resultData, value) == static_cast<size_t>(-1)) {
+                resultData->entries.push_back(CollectionEntry{value, value});
+            }
+        }
+        return result;
+    }
+
+    CachedIterator it;
+    if (Value* err = openCachedIterator(ctx, rec.setObject, rec.keys, it)) {
+        return err;
+    }
+    PinGuard pinIter(it.iterator);
+    PinGuard pinNext(it.next);
+    for (;;) {
+        bool done = false;
+        Value* value = nullptr;
+        if (Value* err = cachedIteratorStep(ctx, it, done, value)) {
+            return detail::iteratorClose(ctx, it.iterator, err);
+        }
+        if (done) break;
+        PinGuard pinValue(value);
+        value = canonicalizeKey(ctx, value);
+        if (findEntry(d, value) == static_cast<size_t>(-1)) continue;
+        if (findEntry(resultData, value) == static_cast<size_t>(-1)) {
+            resultData->entries.push_back(CollectionEntry{value, value});
+        }
+    }
+    return result;
+}
+
+// difference(other)：复制 this，再移除 other 中存在（或 keys 产出）的值。
+Value* setDifference(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
+    CollectionData* d = nullptr;
+    if (Value* err =
+            requireCollection(ctx, self, CollectionKind::Set, "difference", d))
+        return err;
+    SetRecord rec;
+    if (Value* err = getSetRecord(ctx, argc > 0 ? argv[0] : ctx->createUndefined(),
+                                  rec))
+        return err;
+    PinGuard pinSetObject(rec.setObject);
+    PinGuard pinHas(rec.has);
+    PinGuard pinKeys(rec.keys);
+
+    CollectionData* resultData = nullptr;
+    Value* result = createResultSet(ctx, resultData);
+    if (detail::isErrorValue(result)) return result;
+    PinGuard pinResult(result);
+    copyLiveEntries(d, resultData);
+
+    if (static_cast<double>(liveEntryCount(d)) <= rec.size) {
+        for (size_t i = 0; i < d->entries.size(); ++i) {
+            if (d->entries[i].key == nullptr) continue;
+            Value* value = d->entries[i].key;
+            PinGuard pinValue(value);
+            bool has = false;
+            if (Value* err = setRecordHas(ctx, rec, value, has)) return err;
+            if (has) removeLiveEntry(resultData, value);
+        }
+        return result;
+    }
+
+    CachedIterator it;
+    if (Value* err = openCachedIterator(ctx, rec.setObject, rec.keys, it)) {
+        return err;
+    }
+    PinGuard pinIter(it.iterator);
+    PinGuard pinNext(it.next);
+    for (;;) {
+        bool done = false;
+        Value* value = nullptr;
+        if (Value* err = cachedIteratorStep(ctx, it, done, value)) {
+            return detail::iteratorClose(ctx, it.iterator, err);
+        }
+        if (done) break;
+        PinGuard pinValue(value);
+        value = canonicalizeKey(ctx, value);
+        removeLiveEntry(resultData, value);
+    }
+    return result;
+}
+
+// symmetricDifference(other)：复制 this，按 other.keys() 逐值切换存在性。
+Value* setSymmetricDifference(IContext* ctx, Value* self, size_t argc,
+                              Value* argv[]) {
+    CollectionData* d = nullptr;
+    if (Value* err = requireCollection(ctx, self, CollectionKind::Set,
+                                       "symmetricDifference", d))
+        return err;
+    SetRecord rec;
+    if (Value* err = getSetRecord(ctx, argc > 0 ? argv[0] : ctx->createUndefined(),
+                                  rec))
+        return err;
+    PinGuard pinSetObject(rec.setObject);
+    PinGuard pinHas(rec.has);
+    PinGuard pinKeys(rec.keys);
+
+    CollectionData* resultData = nullptr;
+    Value* result = createResultSet(ctx, resultData);
+    if (detail::isErrorValue(result)) return result;
+    PinGuard pinResult(result);
+    copyLiveEntries(d, resultData);
+
+    CachedIterator it;
+    if (Value* err = openCachedIterator(ctx, rec.setObject, rec.keys, it)) {
+        return err;
+    }
+    PinGuard pinIter(it.iterator);
+    PinGuard pinNext(it.next);
+    for (;;) {
+        bool done = false;
+        Value* value = nullptr;
+        if (Value* err = cachedIteratorStep(ctx, it, done, value)) {
+            return detail::iteratorClose(ctx, it.iterator, err);
+        }
+        if (done) break;
+        PinGuard pinValue(value);
+        value = canonicalizeKey(ctx, value);
+        if (findEntry(d, value) != static_cast<size_t>(-1)) {
+            removeLiveEntry(resultData, value);
+        } else if (findEntry(resultData, value) == static_cast<size_t>(-1)) {
+            resultData->entries.push_back(CollectionEntry{value, value});
+        }
+    }
+    return result;
+}
+
+// isSubsetOf(other)：this 的每个元素都须被 other.has 认可。
+Value* setIsSubsetOf(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
+    CollectionData* d = nullptr;
+    if (Value* err =
+            requireCollection(ctx, self, CollectionKind::Set, "isSubsetOf", d))
+        return err;
+    SetRecord rec;
+    if (Value* err = getSetRecord(ctx, argc > 0 ? argv[0] : ctx->createUndefined(),
+                                  rec))
+        return err;
+    PinGuard pinSetObject(rec.setObject);
+    PinGuard pinHas(rec.has);
+    PinGuard pinKeys(rec.keys);
+    if (static_cast<double>(liveEntryCount(d)) > rec.size) {
+        return ctx->createBoolean(false);
+    }
+    for (size_t i = 0; i < d->entries.size(); ++i) {
+        if (d->entries[i].key == nullptr) continue;
+        Value* value = d->entries[i].key;
+        PinGuard pinValue(value);
+        bool has = false;
+        if (Value* err = setRecordHas(ctx, rec, value, has)) return err;
+        if (!has) return ctx->createBoolean(false);
+    }
+    return ctx->createBoolean(true);
+}
+
+// isSupersetOf(other)：other.keys() 的每个值都须在 this 中。
+Value* setIsSupersetOf(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
+    CollectionData* d = nullptr;
+    if (Value* err =
+            requireCollection(ctx, self, CollectionKind::Set, "isSupersetOf", d))
+        return err;
+    SetRecord rec;
+    if (Value* err = getSetRecord(ctx, argc > 0 ? argv[0] : ctx->createUndefined(),
+                                  rec))
+        return err;
+    PinGuard pinSetObject(rec.setObject);
+    PinGuard pinHas(rec.has);
+    PinGuard pinKeys(rec.keys);
+    if (static_cast<double>(liveEntryCount(d)) < rec.size) {
+        return ctx->createBoolean(false);
+    }
+    CachedIterator it;
+    if (Value* err = openCachedIterator(ctx, rec.setObject, rec.keys, it)) {
+        return err;
+    }
+    PinGuard pinIter(it.iterator);
+    PinGuard pinNext(it.next);
+    for (;;) {
+        bool done = false;
+        Value* value = nullptr;
+        if (Value* err = cachedIteratorStep(ctx, it, done, value)) {
+            return detail::iteratorClose(ctx, it.iterator, err);
+        }
+        if (done) break;
+        PinGuard pinValue(value);
+        value = canonicalizeKey(ctx, value);
+        if (findEntry(d, value) == static_cast<size_t>(-1)) {
+            if (Value* closeErr = detail::iteratorClose(ctx, it.iterator, nullptr)) {
+                return closeErr;
+            }
+            return ctx->createBoolean(false);
+        }
+    }
+    return ctx->createBoolean(true);
+}
+
+// isDisjointFrom(other)：两集合无交集。
+Value* setIsDisjointFrom(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
+    CollectionData* d = nullptr;
+    if (Value* err = requireCollection(ctx, self, CollectionKind::Set,
+                                       "isDisjointFrom", d))
+        return err;
+    SetRecord rec;
+    if (Value* err = getSetRecord(ctx, argc > 0 ? argv[0] : ctx->createUndefined(),
+                                  rec))
+        return err;
+    PinGuard pinSetObject(rec.setObject);
+    PinGuard pinHas(rec.has);
+    PinGuard pinKeys(rec.keys);
+
+    if (static_cast<double>(liveEntryCount(d)) <= rec.size) {
+        for (size_t i = 0; i < d->entries.size(); ++i) {
+            if (d->entries[i].key == nullptr) continue;
+            Value* value = d->entries[i].key;
+            PinGuard pinValue(value);
+            bool has = false;
+            if (Value* err = setRecordHas(ctx, rec, value, has)) return err;
+            if (has) return ctx->createBoolean(false);
+        }
+        return ctx->createBoolean(true);
+    }
+
+    CachedIterator it;
+    if (Value* err = openCachedIterator(ctx, rec.setObject, rec.keys, it)) {
+        return err;
+    }
+    PinGuard pinIter(it.iterator);
+    PinGuard pinNext(it.next);
+    for (;;) {
+        bool done = false;
+        Value* value = nullptr;
+        if (Value* err = cachedIteratorStep(ctx, it, done, value)) {
+            return detail::iteratorClose(ctx, it.iterator, err);
+        }
+        if (done) break;
+        PinGuard pinValue(value);
+        value = canonicalizeKey(ctx, value);
+        if (findEntry(d, value) != static_cast<size_t>(-1)) {
+            if (Value* closeErr = detail::iteratorClose(ctx, it.iterator, nullptr)) {
+                return closeErr;
+            }
+            return ctx->createBoolean(false);
+        }
+    }
+    return ctx->createBoolean(true);
+}
+
 // —— WeakMap / WeakSet ——
 
 Value* weakMapGet(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
@@ -821,6 +1261,17 @@ bool registerCollectionBuiltins(IContext* ctx) {
     if (!defineMethod(ctx, setProto, "delete", setDelete, 1)) return false;
     if (!defineMethod(ctx, setProto, "clear", setClear, 0)) return false;
     if (!defineMethod(ctx, setProto, "forEach", setForEach, 1)) return false;
+    // set-methods（ES2025 §24.2.3.10-.16）
+    if (!defineMethod(ctx, setProto, "union", setUnion, 1)) return false;
+    if (!defineMethod(ctx, setProto, "intersection", setIntersection, 1))
+        return false;
+    if (!defineMethod(ctx, setProto, "difference", setDifference, 1)) return false;
+    if (!defineMethod(ctx, setProto, "symmetricDifference", setSymmetricDifference, 1))
+        return false;
+    if (!defineMethod(ctx, setProto, "isSubsetOf", setIsSubsetOf, 1)) return false;
+    if (!defineMethod(ctx, setProto, "isSupersetOf", setIsSupersetOf, 1)) return false;
+    if (!defineMethod(ctx, setProto, "isDisjointFrom", setIsDisjointFrom, 1))
+        return false;
     // keys 与 values 是同一个函数对象（§24.2.3.8 / §24.2.3.10）
     if (!defineMethod(ctx, setProto, "values", setValues, 0)) return false;
     Value* setValuesFn = ctx->getProperty(setProto, "values");
