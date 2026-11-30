@@ -1034,6 +1034,41 @@ Value* promiseRejectStatic(IContext* ctx, Value* self, size_t argc, Value* argv[
     return cap.promise;
 }
 
+// Promise.try(callback, ...args)（§27.2.4.10）：
+// 同步调用 callback；抛错 → 以原因为拒绝；否则若返回值已是同构造器的
+// Promise 则直接返回（不二次包装），否则 resolve 到新建 capability。
+Value* promiseTryStatic(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
+    if (!detail::isObjectKind(self->type()->kind())) {
+        return detail::typeError(ctx, "Promise.try called on non-object");
+    }
+    PromiseCapability cap;
+    if (Value* err = newPromiseCapability(ctx, self, cap)) return err;
+
+    Value* callback = argc > 0 ? argv[0] : ctx->createUndefined();
+    Value* result = ctx->call(callback, ctx->createUndefined(),
+                              argc > 0 ? argc - 1 : 0,
+                              argc > 0 ? argv + 1 : nullptr);
+    if (detail::isErrorValue(result)) {
+        Value* reason = exceptionReason(result);
+        Value* args[1] = {reason};
+        Value* r = ctx->call(cap.reject, ctx->createUndefined(), 1, args);
+        if (detail::isErrorValue(r)) return r;
+        return cap.promise;
+    }
+
+    // 避免二次包装：返回值已是同构造器的 Promise 时直接返回。
+    if (asPromise(result) != nullptr) {
+        Value* resultCtor = ctx->getProperty(result, "constructor");
+        if (detail::isErrorValue(resultCtor)) return resultCtor;
+        if (resultCtor->data() == self->data()) return result;
+    }
+
+    Value* args[1] = {result};
+    Value* r = ctx->call(cap.resolve, ctx->createUndefined(), 1, args);
+    if (detail::isErrorValue(r)) return r;
+    return cap.promise;
+}
+
 // Promise.withResolvers()（ES2024 §27.2.4.9）：返回 { promise, resolve, reject }。
 Value* promiseWithResolvers(IContext* ctx, Value* self, size_t /*argc*/,
                             Value* /*argv*/[]) {
@@ -1153,6 +1188,7 @@ bool registerPromiseBuiltins(IContext* ctx) {
     if (!defineMethod(ctx, promiseFn, "race", promiseRace, 1)) return false;
     if (!defineMethod(ctx, promiseFn, "allSettled", promiseAllSettled, 1)) return false;
     if (!defineMethod(ctx, promiseFn, "any", promiseAny, 1)) return false;
+    if (!defineMethod(ctx, promiseFn, "try", promiseTryStatic, 1)) return false;
     if (!defineMethod(ctx, promiseFn, "withResolvers", promiseWithResolvers, 0)) {
         return false;
     }

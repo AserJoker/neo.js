@@ -463,6 +463,73 @@ TEST(PromiseStaticTest, WithResolversOnNonConstructorIsTypeError) {
     EXPECT_EQ(str(f.ctx->getProperty(err, "name")), "TypeError");
 }
 
+// ===== Promise.try（§27.2.4.10）=====
+
+TEST(PromiseStaticTest, TryResolvesCallbackReturnValue) {
+    Fixture f;
+    Value* cb = f.ctx->createNativeFunction(
+        [](IContext* c, Value*, size_t, Value*[]) { return c->createNumber(42); }, 0);
+    Value* args[1] = {cb};
+    Value* result = f.ctx->call(f.ctx->getProperty(promiseCtor(f.ctx.get()), "try"),
+                                promiseCtor(f.ctx.get()), 1, args);
+    ASSERT_EQ(result->type()->kind(), TypeKind::Promise);
+    drain(f.ctx.get());
+    EXPECT_EQ(neo::core::asPromise(result)->state, PromiseState::Fulfilled);
+    EXPECT_DOUBLE_EQ(num(neo::core::asPromise(result)->result), 42.0);
+}
+
+TEST(PromiseStaticTest, TryForwardsArguments) {
+    Fixture f;
+    Value* cb = f.ctx->createNativeFunction(
+        [](IContext* c, Value*, size_t argc, Value* argv[]) {
+            return argc > 0 ? argv[0] : c->createUndefined();
+        }, 0);
+    Value* args[2] = {cb, f.ctx->createNumber(7)};
+    Value* result = f.ctx->call(f.ctx->getProperty(promiseCtor(f.ctx.get()), "try"),
+                                promiseCtor(f.ctx.get()), 2, args);
+    drain(f.ctx.get());
+    EXPECT_EQ(neo::core::asPromise(result)->state, PromiseState::Fulfilled);
+    EXPECT_DOUBLE_EQ(num(neo::core::asPromise(result)->result), 7.0);
+}
+
+TEST(PromiseStaticTest, TryRejectsWhenCallbackThrows) {
+    Fixture f;
+    Value* cb = f.ctx->createNativeFunction(
+        [](IContext* c, Value*, size_t, Value*[]) {
+            return c->createException(c->createString("boom"));
+        }, 0);
+    Value* args[1] = {cb};
+    Value* result = f.ctx->call(f.ctx->getProperty(promiseCtor(f.ctx.get()), "try"),
+                                promiseCtor(f.ctx.get()), 1, args);
+    ASSERT_EQ(result->type()->kind(), TypeKind::Promise);
+    drain(f.ctx.get());
+    EXPECT_EQ(neo::core::asPromise(result)->state, PromiseState::Rejected);
+    EXPECT_EQ(str(neo::core::asPromise(result)->result), "boom");
+}
+
+TEST(PromiseStaticTest, TryAvoidsWrappingSameConstructorPromise) {
+    Fixture f;
+    Value* sentinel = newPromise(f.ctx.get());
+    Value* cb = f.ctx->createNativeFunction(
+        [](IContext* c, Value*, size_t argc, Value* argv[]) {
+            return argc > 0 ? argv[0] : c->createUndefined();
+        }, 0);
+    Value* args[2] = {cb, sentinel};
+    Value* result = f.ctx->call(f.ctx->getProperty(promiseCtor(f.ctx.get()), "try"),
+                                promiseCtor(f.ctx.get()), 2, args);
+    EXPECT_EQ(result->data(), sentinel->data());
+}
+
+TEST(PromiseStaticTest, TryThrowsOnNonObjectThis) {
+    Fixture f;
+    Value* cb = f.ctx->createNativeFunction(
+        [](IContext* c, Value*, size_t, Value*[]) { return c->createUndefined(); }, 0);
+    Value* args[1] = {cb};
+    Value* result = f.ctx->call(f.ctx->getProperty(promiseCtor(f.ctx.get()), "try"),
+                                f.ctx->createNumber(1), 1, args);
+    EXPECT_EQ(result->type()->kind(), TypeKind::Exception);
+}
+
 // ===== 方法 length 属性（§27.2.5.1/.3/.4）=====
 
 TEST(PromiseStaticTest, ThenCatchFinallyLengths) {

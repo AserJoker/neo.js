@@ -173,7 +173,6 @@ std::vector<std::string> defaultSkipFeatures() {
         "json-parse-with-source",
         "change-array-by-copy",
         "set-methods",
-        "promise-try",
         "joint-iteration",
         "await-dictionary",
         "regexp-duplicate-named-groups",
