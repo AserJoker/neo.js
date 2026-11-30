@@ -172,7 +172,6 @@ std::vector<std::string> defaultSkipFeatures() {
         "Float16Array",
         "json-parse-with-source",
         "joint-iteration",
-        "await-dictionary",
         "regexp-duplicate-named-groups",
         "well-formed-unicode-strings",
         "cross-realm",

@@ -921,6 +921,182 @@ Value* promiseAny(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
     return promiseCombinatorEntry(ctx, self, argc, argv, PromiseCombinator::Any);
 }
 
+// —— Promise.allKeyed / allSettledKeyed（await-dictionary）——
+// 状态单元在组合器单元基础上追加 [5] keys（Array）。
+Value* makeKeyedCell(IContext* ctx, const PromiseCapability& cap, Value* keys) {
+    Value* cell = makeCombinatorCell(ctx, cap);
+    if (detail::isErrorValue(cell)) return cell;
+    static_cast<ArrayData*>(cell->data())->setElement(5, keys);
+    return cell;
+}
+
+// 按 keys 顺序把 values 写进 null 原型结果对象。
+Value* buildKeyedResult(IContext* ctx, Value* cell) {
+    auto* cd = static_cast<ArrayData*>(cell->data());
+    Value* keys = cd->elementAt(5);
+    Value* values = cd->elementAt(1);
+    auto* kd = static_cast<ArrayData*>(keys->data());
+    auto* vd = static_cast<ArrayData*>(values->data());
+    Value* result = ctx->createObject();
+    if (result == ctx->oomValue()) return result;
+    PinGuard pinResult(result);
+    const uint32_t n = kd->length();
+    for (uint32_t i = 0; i < n; ++i) {
+        Value* key = kd->elementAt(i);
+        Value* value = vd->elementAt(i);
+        Value* r = ctx->defineProperty(result, key, value, true, true, true);
+        if (detail::isErrorValue(r)) return r;
+    }
+    if (Value* err = ctx->setPrototype(result, ctx->createNull())) return err;
+    return result;
+}
+
+// 存入 values[index]，remaining 归零时构建结果并 resolve。
+Value* storeKeyedAndMaybeResolve(IContext* ctx, Value* cell, uint32_t index,
+                                 Value* value) {
+    auto* cd = static_cast<ArrayData*>(cell->data());
+    static_cast<ArrayData*>(cd->elementAt(1)->data())->setElement(index, value);
+    double remaining = 0;
+    if (!decrementRemaining(ctx, cell, remaining)) {
+        return ctx->createUndefined();
+    }
+    Value* result = buildKeyedResult(ctx, cell);
+    if (detail::isErrorValue(result)) return result;
+    Value* args[1] = {result};
+    return ctx->call(cd->elementAt(3), ctx->createUndefined(), 1, args);
+}
+
+Value* keyedResolveElement(IContext* ctx, Value* /*self*/, size_t argc,
+                           Value* argv[]) {
+    uint32_t index = 0;
+    Value* cell = nullptr;
+    Value* value = nullptr;
+    if (!elementPrologue(ctx, argc, argv, index, cell, value)) {
+        return ctx->createUndefined();
+    }
+    return storeKeyedAndMaybeResolve(ctx, cell, index, value);
+}
+
+Value* keyedSettledFulfillElement(IContext* ctx, Value* /*self*/, size_t argc,
+                                  Value* argv[]) {
+    uint32_t index = 0;
+    Value* cell = nullptr;
+    Value* value = nullptr;
+    if (!elementPrologue(ctx, argc, argv, index, cell, value)) {
+        return ctx->createUndefined();
+    }
+    Value* obj = makeSettledResult(ctx, "fulfilled", "value", value);
+    if (detail::isErrorValue(obj)) return obj;
+    return storeKeyedAndMaybeResolve(ctx, cell, index, obj);
+}
+
+Value* keyedSettledRejectElement(IContext* ctx, Value* /*self*/, size_t argc,
+                                 Value* argv[]) {
+    uint32_t index = 0;
+    Value* cell = nullptr;
+    Value* reason = nullptr;
+    if (!elementPrologue(ctx, argc, argv, index, cell, reason)) {
+        return ctx->createUndefined();
+    }
+    Value* obj = makeSettledResult(ctx, "rejected", "reason", reason);
+    if (detail::isErrorValue(obj)) return obj;
+    return storeKeyedAndMaybeResolve(ctx, cell, index, obj);
+}
+
+// 成功返回 nullptr；失败返回 Exception/Fatal（调用方负责 reject capability）。
+Value* performKeyedCombinator(IContext* ctx, Value* input, Value* ctor,
+                              const PromiseCapability& cap, bool settled) {
+    Value* promiseResolve = getPromiseResolve(ctx, ctor);
+    if (detail::isErrorValue(promiseResolve)) return promiseResolve;
+    PinGuard pinResolve(promiseResolve);
+    if (!detail::isObjectKind(input->type()->kind())) {
+        return detail::typeError(ctx, "Promise keyed combinator argument is not an object");
+    }
+    // 自有可枚举字符串 + symbol 键，按规范顺序。
+    Value* keys = ctx->ownPropertyKeys(input, true, true);
+    if (detail::isErrorValue(keys)) return keys;
+    PinGuard pinKeys(keys);
+    auto* kd = static_cast<ArrayData*>(keys->data());
+
+    Value* cell = makeKeyedCell(ctx, cap, keys);
+    if (detail::isErrorValue(cell)) return cell;
+    PinGuard pinCell(cell);
+    auto* cd = static_cast<ArrayData*>(cell->data());
+
+    const uint32_t n = kd->length();
+    for (uint32_t i = 0; i < n; ++i) {
+        Value* key = kd->elementAt(i);
+        PinGuard pinKey(key);
+        Value* value = ctx->getProperty(input, key);
+        if (detail::isErrorValue(value)) return value;
+        PinGuard pinValue(value);
+
+        Value* resolveArgs[1] = {value};
+        Value* nextPromise = ctx->call(promiseResolve, ctor, 1, resolveArgs);
+        if (detail::isErrorValue(nextPromise)) return nextPromise;
+        PinGuard pinNext(nextPromise);
+
+        Value* calledCell = makeCell(ctx);
+        if (detail::isErrorValue(calledCell)) return calledCell;
+        Value* onFulfilled = makeElementFunction(
+            ctx, settled ? keyedSettledFulfillElement : keyedResolveElement, i, cell,
+            calledCell);
+        if (detail::isErrorValue(onFulfilled)) return onFulfilled;
+        Value* onRejected = cap.reject;
+        if (settled) {
+            onRejected = makeElementFunction(ctx, keyedSettledRejectElement, i, cell,
+                                             calledCell);
+            if (detail::isErrorValue(onRejected)) return onRejected;
+        }
+
+        // 先自增 remaining，再调用 then：同步回调可能在 then 返回前就 settle。
+        double count = static_cast<NumberData*>(cd->elementAt(0)->data())->value + 1.0;
+        cd->setElement(0, ctx->createNumber(count));
+
+        Value* thenFn = ctx->getProperty(nextPromise, "then");
+        if (detail::isErrorValue(thenFn)) return thenFn;
+        Value* thenArgs[2] = {onFulfilled, onRejected};
+        Value* r = ctx->call(thenFn, nextPromise, 2, thenArgs);
+        if (detail::isErrorValue(r)) return r;
+    }
+
+    double remaining = 0;
+    if (decrementRemaining(ctx, cell, remaining)) {
+        Value* result = buildKeyedResult(ctx, cell);
+        if (detail::isErrorValue(result)) return result;
+        Value* args[1] = {result};
+        Value* r = ctx->call(cap.resolve, ctx->createUndefined(), 1, args);
+        if (detail::isErrorValue(r)) return r;
+    }
+    return nullptr;
+}
+
+Value* promiseKeyedEntry(IContext* ctx, Value* self, size_t argc, Value* argv[],
+                         bool settled) {
+    if (!detail::isConstructor(self)) {
+        return detail::typeError(ctx, "Promise combinator called on non-constructor");
+    }
+    PromiseCapability cap;
+    if (Value* err = newPromiseCapability(ctx, self, cap)) return err;
+    Value* input = argc > 0 ? argv[0] : ctx->createUndefined();
+    if (Value* err = performKeyedCombinator(ctx, input, self, cap, settled)) {
+        Value* reason = exceptionReason(err);
+        Value* args[1] = {reason};
+        Value* r = ctx->call(cap.reject, ctx->createUndefined(), 1, args);
+        if (detail::isErrorValue(r)) return r;
+    }
+    return cap.promise;
+}
+
+Value* promiseAllKeyed(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
+    return promiseKeyedEntry(ctx, self, argc, argv, false);
+}
+
+Value* promiseAllSettledKeyed(IContext* ctx, Value* self, size_t argc,
+                              Value* argv[]) {
+    return promiseKeyedEntry(ctx, self, argc, argv, true);
+}
+
 // Promise.race（§27.2.4.4.1）：不收集结果，首个 settle 直接透传。
 Value* promiseRace(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
     if (!detail::isConstructor(self)) {
@@ -1188,6 +1364,9 @@ bool registerPromiseBuiltins(IContext* ctx) {
     if (!defineMethod(ctx, promiseFn, "race", promiseRace, 1)) return false;
     if (!defineMethod(ctx, promiseFn, "allSettled", promiseAllSettled, 1)) return false;
     if (!defineMethod(ctx, promiseFn, "any", promiseAny, 1)) return false;
+    if (!defineMethod(ctx, promiseFn, "allKeyed", promiseAllKeyed, 1)) return false;
+    if (!defineMethod(ctx, promiseFn, "allSettledKeyed", promiseAllSettledKeyed, 1))
+        return false;
     if (!defineMethod(ctx, promiseFn, "try", promiseTryStatic, 1)) return false;
     if (!defineMethod(ctx, promiseFn, "withResolvers", promiseWithResolvers, 0)) {
         return false;

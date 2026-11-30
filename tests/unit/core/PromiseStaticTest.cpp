@@ -530,6 +530,70 @@ TEST(PromiseStaticTest, TryThrowsOnNonObjectThis) {
     EXPECT_EQ(result->type()->kind(), TypeKind::Exception);
 }
 
+// ===== Promise.allKeyed / allSettledKeyed（await-dictionary）=====
+
+TEST(PromiseStaticTest, AllKeyedResolvesDictionaryInKeyOrder) {
+    Fixture f;
+    Value* input = f.ctx->createObject();
+    f.ctx->setProperty(input, "first", f.ctx->createNumber(1));
+    f.ctx->setProperty(input, "second", f.ctx->createNumber(2));
+
+    Value* fn = f.ctx->getProperty(promiseCtor(f.ctx.get()), "allKeyed");
+    Value* args[1] = {input};
+    Value* result = f.ctx->call(fn, promiseCtor(f.ctx.get()), 1, args);
+    ASSERT_EQ(result->type()->kind(), TypeKind::Promise);
+    drain(f.ctx.get());
+
+    PromiseData* d = neo::core::asPromise(result);
+    ASSERT_EQ(d->state, PromiseState::Fulfilled);
+    Value* out = d->result;
+    EXPECT_EQ(f.ctx->getPrototype(out)->type()->kind(), TypeKind::Null);
+    EXPECT_DOUBLE_EQ(num(f.ctx->getProperty(out, "first")), 1.0);
+    EXPECT_DOUBLE_EQ(num(f.ctx->getProperty(out, "second")), 2.0);
+
+    Value* keys = f.ctx->ownPropertyKeys(out, true, true);
+    ASSERT_EQ(keys->type()->kind(), TypeKind::Array);
+    ASSERT_EQ(arrayLength(keys), 2u);
+    EXPECT_EQ(str(elementAt(keys, 0)), "first");
+    EXPECT_EQ(str(elementAt(keys, 1)), "second");
+}
+
+TEST(PromiseStaticTest, AllKeyedRejectsNonObjectArgument) {
+    Fixture f;
+    Value* fn = f.ctx->getProperty(promiseCtor(f.ctx.get()), "allKeyed");
+    Value* args[1] = {f.ctx->createNumber(1)};
+    Value* result = f.ctx->call(fn, promiseCtor(f.ctx.get()), 1, args);
+    ASSERT_EQ(result->type()->kind(), TypeKind::Promise);
+    drain(f.ctx.get());
+    PromiseData* d = neo::core::asPromise(result);
+    ASSERT_EQ(d->state, PromiseState::Rejected);
+    EXPECT_EQ(str(f.ctx->getProperty(d->result, "name")), "TypeError");
+}
+
+TEST(PromiseStaticTest, AllSettledKeyedCollectsFulfilledAndRejected) {
+    Fixture f;
+    Value* input = f.ctx->createObject();
+    f.ctx->setProperty(input, "ok", f.ctx->createNumber(1));
+    f.ctx->setProperty(input, "bad",
+                       callStatic(f.ctx.get(), "reject", f.ctx->createString("boom")));
+
+    Value* fn = f.ctx->getProperty(promiseCtor(f.ctx.get()), "allSettledKeyed");
+    Value* args[1] = {input};
+    Value* result = f.ctx->call(fn, promiseCtor(f.ctx.get()), 1, args);
+    ASSERT_EQ(result->type()->kind(), TypeKind::Promise);
+    drain(f.ctx.get());
+
+    PromiseData* d = neo::core::asPromise(result);
+    ASSERT_EQ(d->state, PromiseState::Fulfilled);
+    Value* out = d->result;
+    Value* ok = f.ctx->getProperty(out, "ok");
+    Value* bad = f.ctx->getProperty(out, "bad");
+    EXPECT_EQ(str(f.ctx->getProperty(ok, "status")), "fulfilled");
+    EXPECT_DOUBLE_EQ(num(f.ctx->getProperty(ok, "value")), 1.0);
+    EXPECT_EQ(str(f.ctx->getProperty(bad, "status")), "rejected");
+    EXPECT_EQ(str(f.ctx->getProperty(bad, "reason")), "boom");
+}
+
 // ===== 方法 length 属性（§27.2.5.1/.3/.4）=====
 
 TEST(PromiseStaticTest, ThenCatchFinallyLengths) {
