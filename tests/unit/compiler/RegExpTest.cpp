@@ -401,6 +401,34 @@ TEST(RegExpTest, MatchAllAdvancesOnEmptyMatches) {
     EXPECT_DOUBLE_EQ(numberValue(result), 3.0);
 }
 
+TEST(RegExpTest, PrototypeGetterAndMethodLengths) {
+    Fixture f;
+    Value* result = runScript(
+        f,
+        "var sourceGetter = Object.getOwnPropertyDescriptor("
+        "  RegExp.prototype, 'source').get;"
+        "var result ="
+        "  (sourceGetter.call(RegExp.prototype) === '(?:)') + ':' +"
+        "  RegExp.prototype.exec.length + ':' +"
+        "  RegExp.prototype.test.length + ':' +"
+        "  RegExp.prototype.compile.length;");
+    EXPECT_EQ(stringValue(result), "true:1:1:2");
+}
+
+TEST(RegExpTest, ExecReadsLastIndexOnceWithoutWritingWhenNonGlobal) {
+    Fixture f;
+    Value* result = runScript(
+        f,
+        "var gets = 0;"
+        "var counter = { valueOf() { gets++; return 0; } };"
+        "var r = /./;"
+        "r.lastIndex = counter;"
+        "var m = r.exec('abc');"
+        "var result = (m[0] === 'a') + ':' + gets + ':' +"
+        "  (r.lastIndex === counter);");
+    EXPECT_EQ(stringValue(result), "true:1:true");
+}
+
 TEST(RegExpTest, MatchAllToStringPrecedesFlagsAndIsGeneric) {
     Fixture f;
     Value* result = runScript(

@@ -360,12 +360,13 @@ Value* makeResultArray(IContext* ctx, const RegExpData& data,
 // 读取 lastIndex 并在 global/sticky 时更新；返回结果数组 / null / 错误值。
 Value* execString(IContext* ctx, Value* regexp, const RegExpData& data,
                   const std::u16string& subject, Value* input) {
-    std::size_t start = 0;
+    // §22.2.7.2 step 4：lastIndex 无条件读取（ToLength(Get)）；非
+    // global/sticky 时随后按 step 8 置 0，且不会写回。
+    std::size_t lastIndex = 0;
     Value* error = nullptr;
-    // lastIndex 仅在 global/sticky 时参与匹配（§22.2.7.2 step 9-10）。
-    if (data.global || data.sticky) {
-        if (!readLastIndex(ctx, regexp, start, error)) return error;
-    }
+    if (!readLastIndex(ctx, regexp, lastIndex, error)) return error;
+    const std::size_t start =
+        (data.global || data.sticky) ? lastIndex : 0;
     if (start > subject.size()) {
         // §22.2.7.2 step 13.a：lastIndex 越界时重置并直接失败。
         if (data.global || data.sticky) {
@@ -672,8 +673,17 @@ Value* regexpToString(IContext* ctx, Value* self, size_t, Value*[]) {
 }
 
 Value* regexpSourceGetter(IContext* ctx, Value* self, size_t, Value*[]) {
+    // §22.2.6.8：非对象抛 TypeError；无 [[OriginalFlags]] 时仅
+    // %RegExp.prototype% 返回 "(?:)"，其余对象抛 TypeError。
+    if (self == nullptr || !detail::isObjectKind(self->type()->kind())) {
+        return detail::typeError(
+            ctx, "RegExp.prototype.source called on incompatible receiver");
+    }
     RegExpData* data = regexpData(self);
     if (data == nullptr) {
+        Value* proto = ctx->regexpPrototype();
+        if (proto != nullptr && self->data() == proto->data())
+            return ctx->createString("(?:)");
         return detail::typeError(
             ctx, "RegExp.prototype.source called on incompatible receiver");
     }
@@ -1929,9 +1939,14 @@ bool defineMethod(IContext* ctx, Value* target, const char* name, NativeFn fn,
     FunctionCreateOptions opts;
     opts.constructible = false;
     opts.hasPrototypeProperty = false;
-    Value* method = ctx->createNativeFunction(fn, length, {}, opts);
+    // 规范 length 是属性值而非最小实参数：minArgc=0，length 单独定义。
+    Value* method = ctx->createNativeFunction(fn, 0, {}, opts);
     if (method == ctx->oomValue()) return false;
     ctx->setFunctionName(method, name);
+    Value* len = ctx->createNumber(static_cast<double>(length));
+    if (len == ctx->oomValue()) return false;
+    if (isError(ctx->defineProperty(method, "length", len, false, false, true)))
+        return false;
     return !isError(ctx->defineProperty(target, name, method, true, false,
                                         true));
 }
@@ -2021,9 +2036,9 @@ bool registerRegExpBuiltins(IContext* ctx) {
                                     true)))
         return false;
 
-    if (!defineMethod(ctx, proto, "exec", regexpExec, 0)) return false;
-    if (!defineMethod(ctx, proto, "test", regexpTest, 0)) return false;
-    if (!defineMethod(ctx, proto, "compile", regexpCompile, 0)) return false;
+    if (!defineMethod(ctx, proto, "exec", regexpExec, 1)) return false;
+    if (!defineMethod(ctx, proto, "test", regexpTest, 1)) return false;
+    if (!defineMethod(ctx, proto, "compile", regexpCompile, 2)) return false;
     if (!defineMethod(ctx, proto, "toString", regexpToString, 0)) return false;
 
     if (!defineGetter(ctx, proto, "source", regexpSourceGetter)) return false;
