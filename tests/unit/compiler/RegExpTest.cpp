@@ -346,6 +346,19 @@ TEST(RegExpTest, MatchAllDoesNotMutateLastIndex) {
     EXPECT_EQ(stringValue(result), "0:1:0");
 }
 
+TEST(RegExpTest, UnicodeSetsGetterRejectsOrdinaryObject) {
+    Fixture f;
+    Value* result = runScript(
+        f,
+        "var g = Object.getOwnPropertyDescriptor("
+        "RegExp.prototype, 'unicodeSets').get;"
+        "var threw = false;"
+        "try { g.call({}); } catch (e) { threw = e instanceof TypeError; }"
+        "var protoVal = g.call(RegExp.prototype);"
+        "var result = threw + ':' + (protoVal === undefined);");
+    EXPECT_EQ(stringValue(result), "true:true");
+}
+
 TEST(RegExpTest, SymbolMatchUsesOverridableExec) {
     Fixture f;
     Value* result = runScript(

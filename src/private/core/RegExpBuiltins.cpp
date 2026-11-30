@@ -665,15 +665,24 @@ Value* regexpFlagsGetter(IContext* ctx, Value* self, size_t, Value*[]) {
 
 template <bool RegExpData::*Member>
 Value* regexpBoolGetter(IContext* ctx, Value* self, size_t, Value*[]) {
-    // §22.2.6.4 等：非对象抛 TypeError；对象但无 [[OriginalFlags]] 返回 undefined
-    // （因此 RegExp.prototype 上的 flags getter 得到空串而非抛错）。
+    // §22.2.6.4 等：非对象抛 TypeError；无 [[OriginalFlags]] 时仅
+    // %RegExp.prototype% 返回 undefined（flags getter 因此得到空串），
+    // 其余对象一律 TypeError。
     if (self == nullptr || !detail::isObjectKind(self->type()->kind())) {
         return detail::typeError(ctx,
                                  "RegExp prototype getter called on "
                                  "incompatible receiver");
     }
     RegExpData* data = regexpData(self);
-    if (data == nullptr) return ctx->createUndefined();
+    if (data == nullptr) {
+        Value* proto = ctx->regexpPrototype();
+        if (proto != nullptr && self->data() == proto->data()) {
+            return ctx->createUndefined();
+        }
+        return detail::typeError(ctx,
+                                 "RegExp prototype getter called on "
+                                 "incompatible receiver");
+    }
     return ctx->createBoolean(data->*Member);
 }
 

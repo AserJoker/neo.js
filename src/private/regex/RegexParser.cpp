@@ -428,6 +428,59 @@ bool isVClassReserved(std::uint32_t cp) {
     }
 }
 
+// ClassSetReservedPunctuator（ES2025 §22.2.1）：v 模式字符类中可转义的标点。
+bool isVClassReservedPunctuator(std::uint32_t cp) {
+    switch (cp) {
+        case '&':
+        case '-':
+        case '!':
+        case '#':
+        case '%':
+        case ',':
+        case ':':
+        case ';':
+        case '<':
+        case '=':
+        case '>':
+        case '@':
+        case '`':
+        case '~':
+            return true;
+        default:
+            return false;
+    }
+}
+
+// ClassSetReservedDoublePunctuator（ES2025 §22.2.1）：这些标点在 v 模式
+// 字符类中连续出现两次是语法错误，须转义后使用。`&&`/`--` 是集合运算符，
+// 由 parseVClassUnion 优先处理。
+bool isVClassDoublePunctuator(std::uint32_t cp) {
+    switch (cp) {
+        case '&':
+        case '!':
+        case '#':
+        case '$':
+        case '%':
+        case '*':
+        case '+':
+        case ',':
+        case '.':
+        case ':':
+        case ';':
+        case '<':
+        case '=':
+        case '>':
+        case '?':
+        case '@':
+        case '^':
+        case '`':
+        case '~':
+            return true;
+        default:
+            return false;
+    }
+}
+
 }  // namespace
 
 NodePtr RegexParser::parseVCharacterClass() {
@@ -546,6 +599,10 @@ bool RegexParser::parseVClassAtom(ClassItem& item, bool& singleCodePoint,
         return parseVClassEscape(item, singleCodePoint, codePoint);
     }
     if (isVClassReserved(peek())) {
+        fail(here(), "Invalid character class");
+        return false;
+    }
+    if (isVClassDoublePunctuator(peek()) && peekNext() == peek()) {
         fail(here(), "Invalid character class");
         return false;
     }
@@ -784,9 +841,8 @@ bool RegexParser::parseVClassEscape(ClassItem& item, bool& singleCodePoint,
         fail(start, "Invalid class escape");
         return false;
     }
-    if (!isSyntaxCharacter(cp) && !isVClassReserved(cp) && cp != '^' &&
-        cp != '$' && cp != '.' && cp != '*' && cp != '+' && cp != '?' &&
-        cp != '\\') {
+    if (!isSyntaxCharacter(cp) && !isVClassReserved(cp) &&
+        !isVClassReservedPunctuator(cp)) {
         fail(start, "Invalid escape");
         return false;
     }

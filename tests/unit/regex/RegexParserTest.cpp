@@ -102,6 +102,27 @@ TEST(RegexFlagsTest, RejectsUnicodeAndUnicodeSets) {
     EXPECT_FALSE(result.ok());
 }
 
+TEST(RegexParserTest, RejectsDoubledReservedPunctuatorInVClass) {
+    Fixture f;
+    const char* patterns[] = {
+        "[!!]", "[##]", "[$$]", "[%%]", "[**]", "[++]", "[,,]", "[..]",
+        "[::]", "[;;]", "[<<]", "[==]", "[>>]", "[??]", "[@@]", "[``]",
+        "[~~]", "[^^^]", "[_^^]",
+    };
+    for (const char* pattern : patterns) {
+        CompileResult result = f.compile(pattern, "v");
+        EXPECT_FALSE(result.ok()) << pattern;
+    }
+}
+
+TEST(RegexParserTest, AllowsSingleAndEscapedReservedPunctuatorsInVClass) {
+    Fixture f;
+    EXPECT_TRUE(f.compile("[!]", "v").ok());
+    EXPECT_TRUE(f.compile("[\\!\\!]", "v").ok());
+    EXPECT_TRUE(f.compile("[^^]", "v").ok());  // 起始 ^ 为取反，随后单个 ^
+    EXPECT_TRUE(f.compile("[!!]", "u").ok());  // u 模式无此限制
+}
+
 TEST(RegexParserTest, CompilesSimplePattern) {
     Fixture f;
     CompileResult result = f.compile("abc");
