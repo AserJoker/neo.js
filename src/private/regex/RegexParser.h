@@ -82,6 +82,7 @@ private:
     void validateBackrefs();
     // 同名组只允许出现在互斥的 Alternative 中；返回 false 时已记录错误。
     bool checkDuplicateName(const std::string& name, std::size_t offset);
+    bool parseGroupNameEscape(std::uint32_t& out);
 
     // 已解析的命名组定义（源码顺序），path 为 (disjunction id, alternative
     // index) 的嵌套路径，用于判断两个同名组是否可能同时参与匹配。

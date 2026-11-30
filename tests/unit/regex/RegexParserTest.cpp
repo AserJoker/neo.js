@@ -225,6 +225,31 @@ TEST(RegexParserTest, NamedGroupOrderFollowsFirstOccurrence) {
     EXPECT_EQ(result.program->namedGroups[0].indices[1], 4u);
 }
 
+TEST(RegexParserTest, ParsesEscapedUnicodeGroupNames) {
+    Fixture f;
+    CompileResult result = f.compile("(?<\\u03C0>a)(?<\\u{1D4D1}>b)");
+    ASSERT_TRUE(result.ok());
+    ASSERT_EQ(result.program->namedGroups.size(), 2u);
+    EXPECT_EQ(result.program->namedGroups[0].name, std::string("\xCF\x80"));
+    EXPECT_EQ(result.program->namedGroups[1].name,
+              std::string("\xF0\x9D\x93\x91"));
+
+    // 代理对转义在组名中始终组合。
+    CompileResult surrogate = f.compile("(?<\\uD835\\uDCD1>a)");
+    ASSERT_TRUE(surrogate.ok());
+    ASSERT_EQ(surrogate.program->namedGroups.size(), 1u);
+    EXPECT_EQ(surrogate.program->namedGroups[0].name,
+              std::string("\xF0\x9D\x93\x91"));
+}
+
+TEST(RegexParserTest, RejectsInvalidEscapedGroupNames) {
+    Fixture f;
+    // 空格不是 ID_Start；组合记号不是 ID_Start。
+    expectError(f.compile("(?<\\u0020>a)"), "Invalid capture group name");
+    expectError(f.compile("(?<\\u0301>a)"), "Invalid capture group name");
+    expectError(f.compile("(?<\\x41>a)"), "Invalid capture group name");
+}
+
 TEST(RegexParserTest, RejectsUnknownNamedBackreference) {
     Fixture f;
     // u 模式没有 Annex B 退化，未知命名引用是语法错误。

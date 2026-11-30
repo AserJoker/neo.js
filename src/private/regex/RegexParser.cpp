@@ -1411,22 +1411,86 @@ bool RegexParser::parsePropertyName(std::string& name) {
     return true;
 }
 
+// 组名中的 UnicodeEscapeSequence：\uXXXX 或 \u{...}；代理对始终组合
+// （组名不区分 u/v 模式，见 RegExpIdentifierName）。
+bool RegexParser::parseGroupNameEscape(std::uint32_t& out) {
+    const std::size_t start = here();
+    advance();  // '\\'
+    if (!eat('u')) {
+        fail(start, "Invalid capture group name");
+        return false;
+    }
+    if (eat('{')) {
+        std::uint32_t codePoint = 0;
+        std::uint32_t digits = 0;
+        while (!atEnd() && peek() != '}') {
+            const int digit = hexValue(peek());
+            if (digit < 0 || codePoint > 0x10FFFFu / 16u) {
+                fail(start, "Invalid capture group name");
+                return false;
+            }
+            codePoint = codePoint * 16u + static_cast<std::uint32_t>(digit);
+            if (codePoint > 0x10FFFFu) {
+                fail(start, "Invalid capture group name");
+                return false;
+            }
+            advance();
+            ++digits;
+        }
+        if (digits == 0 || !eat('}')) {
+            fail(start, "Invalid capture group name");
+            return false;
+        }
+        out = codePoint;
+        return true;
+    }
+    std::uint32_t value = 0;
+    if (!parseHex(4, value)) {
+        fail(start, "Invalid capture group name");
+        return false;
+    }
+    if (value >= 0xD800u && value <= 0xDBFFu && peek() == '\\' &&
+        peekNext() == 'u') {
+        const std::size_t saved = pos_;
+        advance();
+        advance();
+        std::uint32_t trail = 0;
+        if (parseHex(4, trail) && trail >= 0xDC00u && trail <= 0xDFFFu) {
+            value = 0x10000u + ((value - 0xD800u) << 10) + (trail - 0xDC00u);
+        } else {
+            pos_ = saved;
+        }
+    }
+    out = value;
+    return true;
+}
+
 bool RegexParser::parseGroupName(std::string& name) {
     if (atEnd()) {
         fail(here(), "Invalid capture group name");
         return false;
     }
-    if (!unicode::isIdentifierStart(peek())) {
-        fail(here(), "Invalid capture group name");
-        return false;
-    }
+    bool first = true;
     while (!atEnd() && peek() != '>') {
-        if (!unicode::isIdentifierContinue(peek())) {
+        std::uint32_t codePoint = 0;
+        if (peek() == '\\') {
+            if (!parseGroupNameEscape(codePoint)) return false;
+        } else {
+            codePoint = peek();
+            advance();
+        }
+        const bool valid = first ? unicode::isIdentifierStart(codePoint)
+                                 : unicode::isIdentifierContinue(codePoint);
+        if (!valid) {
             fail(here(), "Invalid capture group name");
             return false;
         }
-        unicode::encodeCodePoint(peek(), name);
-        advance();
+        unicode::encodeCodePoint(codePoint, name);
+        first = false;
+    }
+    if (first) {
+        fail(here(), "Invalid capture group name");
+        return false;
     }
     if (!eat('>')) {
         fail(here(), "Unterminated group name");
