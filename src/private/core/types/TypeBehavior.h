@@ -628,13 +628,20 @@ inline Value* getIterator(IContext* ctx, Value* obj) {
     return iter;
 }
 
+// 用同步迭代器创建 %AsyncFromSyncIterator%（定义在 AsyncFromSync.cpp）。
+Value* createAsyncFromSyncIterator(IContext* ctx, Value* syncIterator);
+
 // GetIterator(obj, async)（ES2024 §7.4.2）：优先 @@asyncIterator；缺失时回退
-// 同步 @@iterator（for await 允许同步可迭代对象）。
+// 同步 @@iterator 并包成 AsyncFromSyncIterator（for await 允许同步可迭代对象）。
 inline Value* getAsyncIterator(IContext* ctx, Value* obj) {
     Value* method = ctx->getProperty(
         obj, ctx->getWellKnownSymbol(WellKnownSymbol::AsyncIterator));
     if (isErrorValue(method)) return method;
-    if (!isCallable(method)) return getIterator(ctx, obj);
+    if (!isCallable(method)) {
+        Value* syncIterator = getIterator(ctx, obj);
+        if (isErrorValue(syncIterator)) return syncIterator;
+        return createAsyncFromSyncIterator(ctx, syncIterator);
+    }
     Value* iter = ctx->call(method, obj, 0, nullptr);
     if (isErrorValue(iter)) return iter;
     if (!isObjectKind(iter->type()->kind())) {

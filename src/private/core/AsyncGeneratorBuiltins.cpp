@@ -70,14 +70,22 @@ Value* asException(IContext* ctx, Value* e) {
 // —— 前向声明 ——
 void asyncGeneratorResumeNext(IContext* ctx, Value* gen);
 void resumeBody(IContext* ctx, Value* gen, Value* sent);
-void awaitValue(IContext* ctx, Value* gen, Value* value, int kind);
+void awaitValue(IContext* ctx, Value* gen, Value* value, int kind,
+                Value* delegateIterator = nullptr);
 void settleReject(IContext* ctx, AsyncGeneratorData* ag, Value* reason);
+
+// yield* 委托值 await 失败：先关闭内层迭代器（原始 throw completion 优先）。
+void closeDelegate(IContext* ctx, Value* delegateIterator) {
+    if (delegateIterator != nullptr) {
+        (void)detail::iteratorClose(ctx, delegateIterator, nullptr);
+    }
+}
 
 // await 建立阶段的 abrupt completion。
 // kind=2（suspendedYield 的 return）：以 throw 注入函数体（yield 处），
 // 由函数体决定捕获或透传；其余 kind 直接拒绝当前请求。
 void awaitAbrupt(IContext* ctx, Value* gen, AsyncGeneratorData* ag, Value* err,
-                 int kind) {
+                 int kind, Value* delegateIterator = nullptr) {
     if (kind == 2) {
         // script 生成器体由 VM 恢复：throw 必须以 Interrupt(Throw) 注入，
         // 裸 Exception 会被当作 yield 表达式的结果值。
@@ -86,6 +94,7 @@ void awaitAbrupt(IContext* ctx, Value* gen, AsyncGeneratorData* ag, Value* err,
         resumeBody(ctx, gen, intr);
         return;
     }
+    if (kind == 0) closeDelegate(ctx, delegateIterator);
     ag->asyncState = AsyncGeneratorState::Completed;
     settleReject(ctx, ag, reasonOf(err));
     asyncGeneratorResumeNext(ctx, gen);
@@ -152,12 +161,24 @@ Value* awaitRejected(IContext* ctx, Value*, size_t argc, Value* argv[]) {
     if (ag == nullptr || kindV == nullptr) return undefinedOf(ctx);
     int kind = static_cast<int>(static_cast<NumberData*>(kindV->data())->value);
     Value* reason = argc > 0 ? argv[0] : undefinedOf(ctx);
+    Value* delegate = captured(ctx, "__delegate");
 
     if (kind == 0) {
-        // yield 值 await 失败：以 Exception 作为 sentValue 注入（yield 表达式处），
-        // 由函数体决定透传或捕获。Interrupt(Throw) 仅 VM 专用。
-        Value* exc = asException(ctx, reason);
-        resumeBody(ctx, gen, exc);
+        // yield 值 await 失败：先关闭 yield* 的内层迭代器，再以 throw completion
+        // 注入 yield* 表达式（skipDelegate 避免再次转发给已关闭的内层迭代器）。
+        if (delegate != nullptr) {
+            closeDelegate(ctx, delegate);
+            Value* intr = ctx->createInterrupt(
+                InterruptKind::Throw, ag->resumePoint,
+                asException(ctx, reason));
+            if (detail::isInterruptValue(intr)) {
+                asInterrupt(intr)->skipDelegate = true;
+            }
+            resumeBody(ctx, gen, intr);
+        } else {
+            Value* exc = asException(ctx, reason);
+            resumeBody(ctx, gen, exc);
+        }
     } else if (kind == 2) {
         // suspendedYield 的 return 值 await 失败：以 throw completion 恢复函数体。
         Value* intr = ctx->createInterrupt(InterruptKind::Throw, ag->resumePoint,
@@ -173,7 +194,8 @@ Value* awaitRejected(IContext* ctx, Value*, size_t argc, Value* argv[]) {
 
 // —— Await(value)：Promise.resolve(value).then(onFulfilled, onRejected) ——
 
-void awaitValue(IContext* ctx, Value* gen, Value* value, int kind) {
+void awaitValue(IContext* ctx, Value* gen, Value* value, int kind,
+                Value* delegateIterator) {
     AsyncGeneratorData* ag = asAsyncGenerator(gen);
     Value* ctor = ctx->promiseCtor();
     if (ag == nullptr || ctor == nullptr) {
@@ -193,25 +215,25 @@ void awaitValue(IContext* ctx, Value* gen, Value* value, int kind) {
 
     Value* resolveFn = ctx->getProperty(ctor, "resolve");
     if (detail::isErrorValue(resolveFn)) {
-        awaitAbrupt(ctx, gen, ag, resolveFn, kind);
+        awaitAbrupt(ctx, gen, ag, resolveFn, kind, delegateIterator);
         return;
     }
     Value* promise = ctx->call(resolveFn, ctor, 1, &value);
     if (detail::isErrorValue(promise)) {
-        awaitAbrupt(ctx, gen, ag, promise, kind);
+        awaitAbrupt(ctx, gen, ag, promise, kind, delegateIterator);
         return;
     }
 
     Value* thenFn = ctx->getProperty(promise, "then");
     if (detail::isErrorValue(thenFn)) {
-        awaitAbrupt(ctx, gen, ag, thenFn, kind);
+        awaitAbrupt(ctx, gen, ag, thenFn, kind, delegateIterator);
         return;
     }
 
     Value* onFulfilled = ctx->createNativeFunction(awaitFulfilled, 1);
     Value* onRejected = ctx->createNativeFunction(awaitRejected, 1);
     if (onFulfilled == ctx->oomValue() || onRejected == ctx->oomValue()) {
-        awaitAbrupt(ctx, gen, ag, ctx->oomValue(), kind);
+        awaitAbrupt(ctx, gen, ag, ctx->oomValue(), kind, delegateIterator);
         return;
     }
     // 捕获生成器与 kind：job 在后续微任务执行，必须让 GC 保活生成器。
@@ -221,11 +243,14 @@ void awaitValue(IContext* ctx, Value* gen, Value* value, int kind) {
     ctx->captureValue(onRejected, "__gen", gen);
     ctx->captureValue(onRejected, "__kind",
                       ctx->createNumber(static_cast<double>(kind)));
+    if (delegateIterator != nullptr) {
+        ctx->captureValue(onRejected, "__delegate", delegateIterator);
+    }
 
     Value* args[2] = {onFulfilled, onRejected};
     Value* r = ctx->call(thenFn, promise, 2, args);
     if (detail::isErrorValue(r)) {
-        awaitAbrupt(ctx, gen, ag, r, kind);
+        awaitAbrupt(ctx, gen, ag, r, kind, delegateIterator);
     }
 }
 
@@ -318,10 +343,14 @@ void resumeBody(IContext* ctx, Value* gen, Value* sent) {
         if (ir->kind == InterruptKind::Yield) {
             Value* yielded = ir->value;
             // yield* 委托：载荷是迭代器结果对象，异步生成器须读取其 value
-            // 后产出（§15.5.5 步骤 b.vi）。
+            // 后产出（§15.5.5 步骤 b.vi）；失败时关闭内层迭代器。
+            Value* delegate = nullptr;
             if (ir->delegateResult) {
+                delegate = ir->delegateIterator;
+                PinGuard pinDelegate(delegate);
                 yielded = ctx->getProperty(yielded, "value");
                 if (detail::isErrorValue(yielded)) {
+                    closeDelegate(ctx, delegate);
                     ag->asyncState = AsyncGeneratorState::Completed;
                     settleReject(ctx, ag, reasonOf(yielded));
                     asyncGeneratorResumeNext(ctx, gen);
@@ -329,7 +358,7 @@ void resumeBody(IContext* ctx, Value* gen, Value* sent) {
                 }
             }
             ag->asyncState = AsyncGeneratorState::AwaitingYield;
-            awaitValue(ctx, gen, yielded, 0);
+            awaitValue(ctx, gen, yielded, 0, delegate);
             return;
         }
         if (ir->kind == InterruptKind::Await) {

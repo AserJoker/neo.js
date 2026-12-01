@@ -726,7 +726,10 @@ void VM::restore(const VmState& state) {
 Value* VM::resume(const VmState& state, Value* sent) {
     restore(state);
     // yield* 挂起点：把注入值转发给被委托迭代器，而不是当作普通 yield 结果。
-    if (delegateIterator_ != nullptr) {
+    // 被委托值 await 失败后的 throw 已自行关闭迭代器，直接作用于 yield* 表达式。
+    const bool skipDelegate =
+        detail::isInterruptValue(sent) && asInterrupt(sent)->skipDelegate;
+    if (delegateIterator_ != nullptr && !skipDelegate) {
         Value* pending = delegateStep(sent);
         if (pending != nullptr) {
             // 被委托迭代器协议错误（如缺少 throw 方法）是普通异常，
@@ -3597,7 +3600,7 @@ Value* VM::delegateStep(Value* sent) {
     if (iterator == nullptr) return badBytecode("yield_delegate: missing iterator");
 
     auto finish = [this]() { delegateIterator_ = nullptr; };
-    auto stepResult = [this](Value* result) -> Value* {
+    auto stepResult = [this, iterator](Value* result) -> Value* {
         // IteratorNext 的结果必须是对象（§7.4.2）。
         if (!detail::isObjectKind(result->type()->kind())) {
             delegateIterator_ = nullptr;
@@ -3620,6 +3623,7 @@ Value* VM::delegateStep(Value* sent) {
         Value* signal = ctx_->createInterrupt(neo::core::InterruptKind::Yield, pc_, result);
         if (detail::isInterruptValue(signal)) {
             neo::core::asInterrupt(signal)->delegateResult = true;
+            neo::core::asInterrupt(signal)->delegateIterator = iterator;
         }
         return signal;
     };
@@ -3706,6 +3710,7 @@ Value* VM::delegateStep(Value* sent) {
         Value* signal = ctx_->createInterrupt(neo::core::InterruptKind::Yield, pc_, result);
         if (detail::isInterruptValue(signal)) {
             neo::core::asInterrupt(signal)->delegateResult = true;
+            neo::core::asInterrupt(signal)->delegateIterator = iterator;
         }
         return signal;
     }

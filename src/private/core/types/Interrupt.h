@@ -71,6 +71,12 @@ public:
     // yield* 委托：value 已是迭代器结果对象，消费方须原样返回而非重新包装
     // （§14.4.14 GeneratorYield(innerResult)）。
     bool delegateResult = false;
+    // yield* 委托的当前内层迭代器：异步生成器 await 被委托值失败时须
+    // IteratorClose 它（AsyncFromSyncIteratorContinuation closeOnRejection）。
+    Value* delegateIterator = nullptr;  // GC 需遍历
+    // 注入方向：throw/return 直接作用于 yield* 表达式本身，不再转发给内层
+    // 迭代器（用于被委托值 await 失败后关闭迭代器再抛出的场景）。
+    bool skipDelegate = false;
     // TailCall 载荷：被调函数、this 与实参（由 invokeScriptFunction 复用帧）。
     Value* tailFn = nullptr;    // GC 需遍历
     Value* tailThis = nullptr;  // GC 需遍历

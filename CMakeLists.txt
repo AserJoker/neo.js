@@ -127,6 +127,7 @@ add_library(neojs STATIC
     src/private/core/IteratorBuiltins.cpp
     src/private/core/GeneratorBuiltins.cpp
     src/private/core/AsyncGeneratorBuiltins.cpp
+    src/private/core/AsyncFromSync.cpp
     src/private/core/Module.cpp
     src/private/core/OperatorPrimitives.cpp
     src/private/core/TimerBuiltins.cpp

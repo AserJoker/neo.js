@@ -107,6 +107,20 @@ Value* awaitRejected(IContext* ctx, Value*, size_t argc, Value* argv[]) {
     return undefinedOf(ctx);
 }
 
+// await 建立阶段的 abrupt completion 等价于 await 表达式抛出：以 Exception
+// 恢复协程，让函数体在其 await 点处理（例如 AsyncFromSyncIterator 需要关闭
+// 同步迭代器），而不是直接拒绝外层 Promise。
+void resumeRejected(IContext* ctx, Value* co, Value* err, Value* resolve,
+                    Value* reject) {
+    Value* exc = ctx->createException(reasonOf(err));
+    if (exc->type()->kind() == TypeKind::Fatal) {
+        rejectWith(ctx, reject, reasonOf(exc));
+        return;
+    }
+    Value* res = ctx->resumeCoroutine(co, exc);
+    driveAsyncCoroutineImpl(ctx, co, res, resolve, reject);
+}
+
 // Promise.resolve(awaitable).then(onFulfilled, onRejected)
 void awaitCoroutine(IContext* ctx, Value* co, Value* awaitable, Value* resolve,
                     Value* reject) {
@@ -118,17 +132,17 @@ void awaitCoroutine(IContext* ctx, Value* co, Value* awaitable, Value* resolve,
     }
     Value* resolveFn = ctx->getProperty(ctor, "resolve");
     if (detail::isErrorValue(resolveFn)) {
-        rejectWith(ctx, reject, reasonOf(resolveFn));
+        resumeRejected(ctx, co, resolveFn, resolve, reject);
         return;
     }
     Value* promise = ctx->call(resolveFn, ctor, 1, &awaitable);
     if (detail::isErrorValue(promise)) {
-        rejectWith(ctx, reject, reasonOf(promise));
+        resumeRejected(ctx, co, promise, resolve, reject);
         return;
     }
     Value* thenFn = ctx->getProperty(promise, "then");
     if (detail::isErrorValue(thenFn)) {
-        rejectWith(ctx, reject, reasonOf(thenFn));
+        resumeRejected(ctx, co, thenFn, resolve, reject);
         return;
     }
 
@@ -148,7 +162,9 @@ void awaitCoroutine(IContext* ctx, Value* co, Value* awaitable, Value* resolve,
 
     Value* args[2] = {onFulfilled, onRejected};
     Value* r = ctx->call(thenFn, promise, 2, args);
-    if (detail::isErrorValue(r)) rejectWith(ctx, reject, reasonOf(r));
+    if (detail::isErrorValue(r)) {
+        resumeRejected(ctx, co, r, resolve, reject);
+    }
 }
 
 }  // namespace

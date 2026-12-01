@@ -270,6 +270,32 @@ TEST(AsyncCompilerTest, ForAwaitSyncIterable) {
     EXPECT_DOUBLE_EQ(number(g_captured), 6.0);
 }
 
+// for await 回退同步迭代器时经 AsyncFromSyncIterator：被委托值拒绝要关闭
+// 同步迭代器（IteratorClose），再以该原因拒绝外层。
+TEST(AsyncCompilerTest, ForAwaitSyncIteratorRejectedValueCloses) {
+    Fixture f;
+    runScript(f,
+              "var returnCount = 0;\n"
+              "var caught = '';\n"
+              "var syncIterator = { [Symbol.iterator]() { return {\n"
+              "  next() { return { value: Promise.reject('boom'), done: false }; },\n"
+              "  return() { returnCount += 1; }\n"
+              "}; } };\n"
+              "async function f() {\n"
+              "  try { for await (var x of syncIterator) {} }\n"
+              "  catch (e) { caught = e; }\n"
+              "}\n"
+              "var p = f();",
+              "p");
+    while (f.ctx->hasRunnableTask()) {
+        Value* taskResult = f.ctx->runOneTask();
+        EXPECT_FALSE(isErrorValue(taskResult));
+    }
+    Value* outcome = runScript(f, "var r = caught + ':' + returnCount;", "r");
+    ASSERT_NE(outcome, nullptr);
+    EXPECT_EQ(string(outcome), "boom:1");
+}
+
 TEST(AsyncCompilerTest, ForAwaitAsyncGenerator) {
     Fixture f;
     Value* promise = runScript(
