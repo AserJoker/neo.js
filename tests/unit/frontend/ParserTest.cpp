@@ -1819,6 +1819,27 @@ TEST(ParserTest, ForAwaitOfStatement) {
     EXPECT_TRUE(statement.await);
 }
 
+// for-await-of 允许 LHS 是标识符 async（lookahead ∉ { async of } 只约束 for-of）。
+TEST(ParserTest, ForAwaitOfAllowsAsyncIdentifier) {
+    ParseResult result = parse("async function f() { for await (async of arr) ; }");
+
+    ASSERT_TRUE(result.ok());
+    const auto& function = static_cast<const FunctionDeclaration&>(
+        *programOf(result).body[0]);
+    const auto& body = static_cast<const BlockStatement&>(*function.body);
+    const auto& statement =
+        static_cast<const ForOfStatement&>(*body.body[0]);
+    EXPECT_TRUE(statement.await);
+    ASSERT_NE(statement.left, nullptr);
+    EXPECT_EQ(statement.left->kind(), NodeKind::Identifier);
+}
+
+TEST(ParserTest, PlainForOfRejectsAsyncIdentifier) {
+    ParseResult result = parse("for (async of arr) ;");
+
+    EXPECT_FALSE(result.errors.empty());
+}
+
 TEST(ParserTest, ForAwaitWithoutOfReportsError) {
     ParseResult result = parse("async function f() { for await (x in arr) ; }");
 

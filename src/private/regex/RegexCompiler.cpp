@@ -129,6 +129,15 @@ void RegexCompiler::compileDisjunction(const Disjunction& node) {
 }
 
 void RegexCompiler::compileAlternative(const Alternative& node) {
+    // 反向（后瞻）时序列项从右到左匹配，按逆序发射。
+    if (reverse_) {
+        for (auto it = node.terms.rbegin(); it != node.terms.rend(); ++it) {
+            if (!*it) continue;
+            compileNode(**it);
+            if (failed_) return;
+        }
+        return;
+    }
     for (const NodePtr& term : node.terms) {
         if (!term) continue;
         compileNode(*term);
@@ -140,8 +149,11 @@ void RegexCompiler::compileCharacter(const Character& node) {
     // 非 unicode 模式按 UTF-16 码元匹配：astral 字面量拆成代理对。
     if (!program_.flags.unicode && node.codePoint > 0xFFFFu) {
         const std::uint32_t offset = node.codePoint - 0x10000u;
-        emit(OpCode::Char, 0xD800u + (offset >> 10));
-        emit(OpCode::Char, 0xDC00u + (offset & 0x3FFu));
+        const std::uint32_t high = 0xD800u + (offset >> 10);
+        const std::uint32_t low = 0xDC00u + (offset & 0x3FFu);
+        // 反向时先消费低代理（右侧）。
+        emit(OpCode::Char, reverse_ ? low : high);
+        emit(OpCode::Char, reverse_ ? high : low);
         return;
     }
     emit(OpCode::Char, node.codePoint);
@@ -299,10 +311,13 @@ void RegexCompiler::compileGroup(const Group& node) {
     switch (node.groupKind) {
         case Group::Kind::Capturing:
         case Group::Kind::NamedCapturing:
-            emit(OpCode::Save, node.captureIndex * 2);
+            // 反向时首个 Save 落在右边界，写入 end 槽。
+            emit(OpCode::Save,
+                 reverse_ ? node.captureIndex * 2 + 1 : node.captureIndex * 2);
             compileNode(*node.body);
             if (failed_) return;
-            emit(OpCode::Save, node.captureIndex * 2 + 1);
+            emit(OpCode::Save,
+                 reverse_ ? node.captureIndex * 2 : node.captureIndex * 2 + 1);
             break;
         case Group::Kind::NonCapturing:
             compileNode(*node.body);
@@ -347,7 +362,11 @@ void RegexCompiler::compileLookaround(const Group& node, bool behind,
     scratchCount_ = 0;
     scratchKinds_.clear();
     scratchLimits_.clear();
+    // 后瞻子程序按方向 -1 编译；前瞻仍为正向。
+    const bool savedReverse = reverse_;
+    reverse_ = behind;
     compileNode(*node.body);
+    reverse_ = savedReverse;
     if (!failed_) emit(OpCode::Match);
 
     SubProgram sub;
@@ -373,6 +392,14 @@ void RegexCompiler::compileLookaround(const Group& node, bool behind,
 
 void RegexCompiler::compileBackreference(const Backreference& node) {
     if (node.literal) {
+        if (reverse_) {
+            for (auto it = node.literalText.rbegin();
+                 it != node.literalText.rend(); ++it) {
+                emit(OpCode::Char,
+                     static_cast<std::uint32_t>(static_cast<unsigned char>(*it)));
+            }
+            return;
+        }
         for (const char c : node.literalText) {
             emit(OpCode::Char, static_cast<std::uint32_t>(
                                    static_cast<unsigned char>(c)));

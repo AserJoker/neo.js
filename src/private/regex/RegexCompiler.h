@@ -74,6 +74,9 @@ private:
     Program program_;
     // 当前生效的内联修饰符位（kModifier*）；emit 写入每条指令。
     std::uint8_t currentModifiers_ = 0;
+    // 反向编译（后瞻子程序）：序列按逆序发射，捕获组 Save 槽交换，
+    // 使 VM 以方向 -1 执行时得到规范的右到左语义。
+    bool reverse_ = false;
     bool failed_ = false;
     std::optional<CompileError> error_;
     std::uint32_t scratchCount_ = 0;

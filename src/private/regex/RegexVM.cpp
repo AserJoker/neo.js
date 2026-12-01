@@ -63,7 +63,7 @@ bool RegexVM::runAt(std::size_t start, MatchResult& out) {
 
     std::size_t matchEnd = 0;
     if (!execute(program_.instructions, program_.classes,
-                 program_.scratchCount, captures_, start, &matchEnd)) {
+                 program_.scratchCount, captures_, start, &matchEnd, 1)) {
         return false;
     }
 
@@ -85,19 +85,54 @@ bool RegexVM::runSub(const SubProgram& sub, std::size_t start,
                      std::vector<std::size_t>& captures,
                      std::size_t* matchEnd) {
     return execute(sub.instructions, sub.classes, sub.scratchCount, captures,
-                   start, matchEnd);
+                   start, matchEnd, 1);
+}
+
+bool RegexVM::runSubReverse(const SubProgram& sub, std::size_t start,
+                            std::vector<std::size_t>& captures) {
+    std::size_t matchEnd = 0;
+    return execute(sub.instructions, sub.classes, sub.scratchCount, captures,
+                   start, &matchEnd, -1);
 }
 
 bool RegexVM::execute(const std::vector<Instruction>& instructions,
                       const std::vector<CharClassTable>& classes,
                       std::uint32_t scratchCount,
                       std::vector<std::size_t>& captures, std::size_t start,
-                      std::size_t* matchEnd) {
+                      std::size_t* matchEnd, int dir) {
     std::vector<Frame> stack;
     std::vector<Undo> undo;
     std::vector<std::size_t> scratch(scratchCount, 0);
     std::size_t pc = 0;
     std::size_t pos = start;
+
+    // 解码 pos 之前的一个码点（反向匹配用）；pos==0 时返回 false。
+    auto prevCodePoint = [&](std::uint32_t& codePoint,
+                             std::size_t& width) -> bool {
+        if (pos == 0) return false;
+        if (!program_.flags.unicode) {
+            width = 1;
+            codePoint = static_cast<std::uint32_t>(subject_[pos - 1]);
+            return true;
+        }
+        const char16_t last = subject_[pos - 1];
+        if (last >= 0xDC00 && last <= 0xDFFF && pos >= 2) {
+            const char16_t high = subject_[pos - 2];
+            if (high >= 0xD800 && high <= 0xDBFF) {
+                std::size_t decodedWidth = 0;
+                const std::uint32_t decoded =
+                    subject_.codePointAt(pos - 2, decodedWidth);
+                if (decodedWidth == 2) {
+                    width = 2;
+                    codePoint = decoded;
+                    return true;
+                }
+            }
+        }
+        width = 1;
+        codePoint = static_cast<std::uint32_t>(last);
+        return true;
+    };
 
     auto backtrack = [&]() -> bool {
         if (stack.empty()) return false;
@@ -132,19 +167,29 @@ bool RegexVM::execute(const std::vector<Instruction>& instructions,
         switch (instruction.op) {
             case OpCode::Char: {
                 bool matched = false;
-                if (pos < subject_.size()) {
-                    if (program_.flags.unicode) {
-                        std::size_t width = 0;
-                        const std::uint32_t codePoint =
-                            subject_.codePointAt(pos, width);
-                        if (matchChar(codePoint, instruction.a, ignoreCase)) {
-                            pos += width;
+                if (dir > 0) {
+                    if (pos < subject_.size()) {
+                        if (program_.flags.unicode) {
+                            std::size_t width = 0;
+                            const std::uint32_t codePoint =
+                                subject_.codePointAt(pos, width);
+                            if (matchChar(codePoint, instruction.a, ignoreCase)) {
+                                pos += width;
+                                matched = true;
+                            }
+                        } else if (matchChar(
+                                       static_cast<std::uint32_t>(subject_[pos]),
+                                       instruction.a, ignoreCase)) {
+                            ++pos;
                             matched = true;
                         }
-                    } else if (matchChar(
-                                   static_cast<std::uint32_t>(subject_[pos]),
-                                   instruction.a, ignoreCase)) {
-                        ++pos;
+                    }
+                } else {
+                    std::uint32_t codePoint = 0;
+                    std::size_t width = 0;
+                    if (prevCodePoint(codePoint, width) &&
+                        matchChar(codePoint, instruction.a, ignoreCase)) {
+                        pos -= width;
                         matched = true;
                     }
                 }
@@ -157,21 +202,32 @@ bool RegexVM::execute(const std::vector<Instruction>& instructions,
             }
             case OpCode::CharClass: {
                 bool matched = false;
-                if (pos < subject_.size()) {
-                    if (program_.flags.unicode) {
-                        std::size_t width = 0;
-                        const std::uint32_t codePoint =
-                            subject_.codePointAt(pos, width);
-                        if (classMatches(classes[instruction.a], codePoint,
-                                         ignoreCase)) {
-                            pos += width;
+                if (dir > 0) {
+                    if (pos < subject_.size()) {
+                        if (program_.flags.unicode) {
+                            std::size_t width = 0;
+                            const std::uint32_t codePoint =
+                                subject_.codePointAt(pos, width);
+                            if (classMatches(classes[instruction.a], codePoint,
+                                             ignoreCase)) {
+                                pos += width;
+                                matched = true;
+                            }
+                        } else if (classMatches(
+                                       classes[instruction.a],
+                                       static_cast<std::uint32_t>(subject_[pos]),
+                                       ignoreCase)) {
+                            ++pos;
                             matched = true;
                         }
-                    } else if (classMatches(
-                                   classes[instruction.a],
-                                   static_cast<std::uint32_t>(subject_[pos]),
-                                   ignoreCase)) {
-                        ++pos;
+                    }
+                } else {
+                    std::uint32_t codePoint = 0;
+                    std::size_t width = 0;
+                    if (prevCodePoint(codePoint, width) &&
+                        classMatches(classes[instruction.a], codePoint,
+                                     ignoreCase)) {
+                        pos -= width;
                         matched = true;
                     }
                 }
@@ -184,19 +240,30 @@ bool RegexVM::execute(const std::vector<Instruction>& instructions,
             }
             case OpCode::Any: {
                 bool matched = false;
-                if (pos < subject_.size()) {
-                    if (program_.flags.unicode) {
-                        std::size_t width = 0;
-                        const std::uint32_t codePoint =
-                            subject_.codePointAt(pos, width);
-                        if ((instruction.flags & kModifierDotAll) != 0 ||
-                            !isLineTerminator(codePoint)) {
-                            pos += width;
+                if (dir > 0) {
+                    if (pos < subject_.size()) {
+                        if (program_.flags.unicode) {
+                            std::size_t width = 0;
+                            const std::uint32_t codePoint =
+                                subject_.codePointAt(pos, width);
+                            if ((instruction.flags & kModifierDotAll) != 0 ||
+                                !isLineTerminator(codePoint)) {
+                                pos += width;
+                                matched = true;
+                            }
+                        } else if ((instruction.flags & kModifierDotAll) != 0 ||
+                                   !isLineTerminator(subject_[pos])) {
+                            ++pos;
                             matched = true;
                         }
-                    } else if ((instruction.flags & kModifierDotAll) != 0 ||
-                               !isLineTerminator(subject_[pos])) {
-                        ++pos;
+                    }
+                } else {
+                    std::uint32_t codePoint = 0;
+                    std::size_t width = 0;
+                    if (prevCodePoint(codePoint, width) &&
+                        ((instruction.flags & kModifierDotAll) != 0 ||
+                         !isLineTerminator(codePoint))) {
+                        pos -= width;
                         matched = true;
                     }
                 }
@@ -295,18 +362,34 @@ bool RegexVM::execute(const std::vector<Instruction>& instructions,
                     // 未参与匹配的捕获组按空串处理。
                     if (begin != kUnset && end != kUnset) {
                         const std::size_t length = end - begin;
-                        if (pos + length > subject_.size()) {
-                            ok = false;
-                        } else {
-                            for (std::size_t i = 0; i < length; ++i) {
-                                if (!matchChar(subject_[pos + i],
-                                               subject_[begin + i],
-                                               ignoreCase)) {
-                                    ok = false;
-                                    break;
+                        if (dir > 0) {
+                            if (pos + length > subject_.size()) {
+                                ok = false;
+                            } else {
+                                for (std::size_t i = 0; i < length; ++i) {
+                                    if (!matchChar(subject_[pos + i],
+                                                   subject_[begin + i],
+                                                   ignoreCase)) {
+                                        ok = false;
+                                        break;
+                                    }
                                 }
+                                if (ok) pos += length;
                             }
-                            if (ok) pos += length;
+                        } else {
+                            if (pos < length) {
+                                ok = false;
+                            } else {
+                                for (std::size_t i = 0; i < length; ++i) {
+                                    if (!matchChar(subject_[pos - length + i],
+                                                   subject_[begin + i],
+                                                   ignoreCase)) {
+                                        ok = false;
+                                        break;
+                                    }
+                                }
+                                if (ok) pos -= length;
+                            }
                         }
                     }
                 }
@@ -335,17 +418,34 @@ bool RegexVM::execute(const std::vector<Instruction>& instructions,
                 }
                 if (begin != kUnset && end != kUnset) {
                     const std::size_t length = end - begin;
-                    if (pos + length > subject_.size()) {
-                        ok = false;
-                    } else {
-                        for (std::size_t i = 0; i < length; ++i) {
-                            if (!matchChar(subject_[pos + i],
-                                           subject_[begin + i], ignoreCase)) {
-                                ok = false;
-                                break;
+                    if (dir > 0) {
+                        if (pos + length > subject_.size()) {
+                            ok = false;
+                        } else {
+                            for (std::size_t i = 0; i < length; ++i) {
+                                if (!matchChar(subject_[pos + i],
+                                               subject_[begin + i],
+                                               ignoreCase)) {
+                                    ok = false;
+                                    break;
+                                }
                             }
+                            if (ok) pos += length;
                         }
-                        if (ok) pos += length;
+                    } else {
+                        if (pos < length) {
+                            ok = false;
+                        } else {
+                            for (std::size_t i = 0; i < length; ++i) {
+                                if (!matchChar(subject_[pos - length + i],
+                                               subject_[begin + i],
+                                               ignoreCase)) {
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                            if (ok) pos -= length;
+                        }
                     }
                 }
                 if (ok) {
@@ -401,35 +501,11 @@ bool RegexVM::execute(const std::vector<Instruction>& instructions,
                 const SubProgram& sub =
                     program_.subPrograms[instruction.a];
                 const bool negate = instruction.b != 0;
+                // 后瞻按规范以方向 -1 求值：从断言点向左消费，因而变长、
+                // 交替顺序与捕获/反向引用都按反向语义得到正确结果。
                 const std::vector<std::size_t> snapshot = captures;
-                bool found = false;
-                std::vector<std::size_t> foundCaptures;
-
-                // R2：从最左候选起点枚举，要求子匹配恰好结束于 pos。
-                // 变长后瞻因此可用；反向匹配优化留 R6。
-                std::size_t candidate = 0;
-                while (candidate <= pos) {
-                    captures = snapshot;
-                    std::size_t subEnd = 0;
-                    if (runSub(sub, candidate, captures, &subEnd)) {
-                        if (aborted_) return false;
-                        if (subEnd == pos) {
-                            found = true;
-                            foundCaptures = captures;
-                            break;
-                        }
-                    } else if (aborted_) {
-                        return false;
-                    }
-                    if (candidate >= pos) break;
-                    if (program_.flags.unicode) {
-                        std::size_t width = 0;
-                        (void)subject_.codePointAt(candidate, width);
-                        candidate += width;
-                    } else {
-                        ++candidate;
-                    }
-                }
+                const bool found = runSubReverse(sub, pos, captures);
+                if (aborted_) return false;
 
                 if (negate) {
                     captures = snapshot;
@@ -439,7 +515,6 @@ bool RegexVM::execute(const std::vector<Instruction>& instructions,
                         ++pc;
                     }
                 } else if (found) {
-                    captures = std::move(foundCaptures);
                     ++pc;
                 } else {
                     captures = snapshot;

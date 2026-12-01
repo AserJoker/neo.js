@@ -340,6 +340,35 @@ TEST(RegexVMTest, VariableLengthLookbehind) {
     expectCapture(result, 1, 0, 3);
 }
 
+// 后瞻按方向 -1 求值：交替项从左到右尝试，先匹配的 `..` 胜出，
+// 而不是按候选起点取最长匹配。
+TEST(RegexVMTest, LookbehindAlternationOrder) {
+    Fixture f;
+    auto compiled = f.compile(".*(?<=(..|...|....))(.*)");
+    MatchResult result = f.exec(compiled, "xabcd");
+    expectMatch(result, 0, 5);
+    expectCapture(result, 1, 3, 5);
+    expectCapture(result, 2, 5, 5);
+}
+
+// 反向匹配下量词内捕获组的“最后一次迭代”是最左字符。
+TEST(RegexVMTest, LookbehindReverseCapture) {
+    Fixture f;
+    auto compiled = f.compile("(?<=(\\w){3})def");
+    MatchResult result = f.exec(compiled, "abcdef");
+    expectMatch(result, 3, 6);
+    expectCapture(result, 1, 0, 1);
+}
+
+// 反向序列先匹配右侧的 (\w+)，再让 \1 在其左侧匹配，回溯得到 "ab"。
+TEST(RegexVMTest, LookbehindReverseBackreference) {
+    Fixture f;
+    auto compiled = f.compile("(?<=\\1(\\w+))c");
+    MatchResult result = f.exec(compiled, "ababc");
+    expectMatch(result, 4, 5);
+    expectCapture(result, 1, 2, 4);
+}
+
 TEST(RegexVMTest, NestedLookaround) {
     Fixture f;
     auto compiled = f.compile("(?=a(?=b))ab");

@@ -38,13 +38,17 @@ private:
     };
 
     bool runAt(std::size_t start, MatchResult& out);
+    // dir = 1 正向匹配（pos 递增）；dir = -1 反向匹配（pos 递减），
+    // 用于后瞻：从断言点向左消费，捕获槽在反向时交换 start/end。
     bool execute(const std::vector<Instruction>& instructions,
                  const std::vector<CharClassTable>& classes,
                  std::uint32_t scratchCount,
                  std::vector<std::size_t>& captures, std::size_t start,
-                 std::size_t* matchEnd);
+                 std::size_t* matchEnd, int dir);
     bool runSub(const SubProgram& sub, std::size_t start,
                 std::vector<std::size_t>& captures, std::size_t* matchEnd);
+    bool runSubReverse(const SubProgram& sub, std::size_t start,
+                       std::vector<std::size_t>& captures);
 
     bool matchChar(std::uint32_t value, std::uint32_t pattern,
                    bool ignoreCase) const;

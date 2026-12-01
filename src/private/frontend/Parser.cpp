@@ -1604,8 +1604,9 @@ NodePtr Parser::parseForStatement() {
         // `of` 是上下文关键字，含 Unicode 转义的标识符不能当关键字。
         if (at(TokenKind::Identifier) && current_.text == "of" &&
             !current_.hasEscape) {
-            // lookahead ∉ { async of }：async 作为 LHS 后接 of 是语法错误。
-            if (init->kind() == NodeKind::Identifier) {
+            // for-of 的 lookahead ∉ { async of }：async 作为 LHS 后接 of 是
+            // 语法错误；for-await-of 不受此限制（`for await (async of ...)` 合法）。
+            if (!forAwait && init->kind() == NodeKind::Identifier) {
                 auto& identifier = static_cast<Identifier&>(*init);
                 const auto length = identifier.range().end.offset -
                                     identifier.range().start.offset;
