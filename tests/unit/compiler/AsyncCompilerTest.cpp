@@ -202,6 +202,33 @@ TEST(AsyncCompilerTest, AwaitRejectionIsCatchable) {
     EXPECT_EQ(string(g_captured), "caught:boom");
 }
 
+TEST(AsyncCompilerTest, ReturnSuspendedYieldBrokenPromiseIsCatchable) {
+    Fixture f;
+    Value* promise = runScript(
+        f,
+        "var caught = '';\n"
+        "var g = async function*() {\n"
+        "  try { yield; return 'never'; }\n"
+        "  catch (e) { caught = e.message; return 1; }\n"
+        "};\n"
+        "var it = g();\n"
+        "var broken = Promise.resolve(42);\n"
+        "Object.defineProperty(broken, 'constructor', {\n"
+        "  get: function() { throw new Error('broken promise'); }\n"
+        "});\n"
+        "var p = it.next().then(function() { return it.return(broken); });",
+        "p");
+    ASSERT_FALSE(isErrorValue(promise));
+    settle(f.ctx.get(), promise);
+    ASSERT_NE(g_captured, nullptr);
+    EXPECT_DOUBLE_EQ(number(get(f.ctx.get(), g_captured, "value")), 1.0);
+    Value* done = get(f.ctx.get(), g_captured, "done");
+    ASSERT_EQ(done->type()->kind(), TypeKind::Boolean);
+    EXPECT_TRUE(static_cast<neo::core::BooleanData*>(done->data())->value);
+    Value* caught = f.ctx->current()->lookupChain("caught");
+    EXPECT_EQ(string(caught), "broken promise");
+}
+
 TEST(AsyncCompilerTest, ForAwaitSyncIterable) {
     Fixture f;
     Value* promise = runScript(

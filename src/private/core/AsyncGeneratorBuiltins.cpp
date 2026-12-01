@@ -71,6 +71,25 @@ Value* asException(IContext* ctx, Value* e) {
 void asyncGeneratorResumeNext(IContext* ctx, Value* gen);
 void resumeBody(IContext* ctx, Value* gen, Value* sent);
 void awaitValue(IContext* ctx, Value* gen, Value* value, int kind);
+void settleReject(IContext* ctx, AsyncGeneratorData* ag, Value* reason);
+
+// await 建立阶段的 abrupt completion。
+// kind=2（suspendedYield 的 return）：以 throw 注入函数体（yield 处），
+// 由函数体决定捕获或透传；其余 kind 直接拒绝当前请求。
+void awaitAbrupt(IContext* ctx, Value* gen, AsyncGeneratorData* ag, Value* err,
+                 int kind) {
+    if (kind == 2) {
+        // script 生成器体由 VM 恢复：throw 必须以 Interrupt(Throw) 注入，
+        // 裸 Exception 会被当作 yield 表达式的结果值。
+        Value* intr = ctx->createInterrupt(InterruptKind::Throw, ag->resumePoint,
+                                           asException(ctx, reasonOf(err)));
+        resumeBody(ctx, gen, intr);
+        return;
+    }
+    ag->asyncState = AsyncGeneratorState::Completed;
+    settleReject(ctx, ag, reasonOf(err));
+    asyncGeneratorResumeNext(ctx, gen);
+}
 
 // —— 请求 settle ——
 
@@ -111,6 +130,13 @@ Value* awaitFulfilled(IContext* ctx, Value*, size_t argc, Value* argv[]) {
     if (kind == 0) {
         ag->asyncState = AsyncGeneratorState::SuspendedYield;
         settleResolve(ctx, ag, v, false);
+    } else if (kind == 2) {
+        // suspendedYield 的 return：值已 await，以 return completion 恢复函数体，
+        // finally 正常参与（§27.6.3.5 步骤 7.c）。
+        Value* intr =
+            ctx->createInterrupt(InterruptKind::Return, ag->resumePoint, v);
+        resumeBody(ctx, gen, intr);
+        return undefinedOf(ctx);
     } else {
         ag->asyncState = AsyncGeneratorState::Completed;
         settleResolve(ctx, ag, v, true);
@@ -132,6 +158,11 @@ Value* awaitRejected(IContext* ctx, Value*, size_t argc, Value* argv[]) {
         // 由函数体决定透传或捕获。Interrupt(Throw) 仅 VM 专用。
         Value* exc = asException(ctx, reason);
         resumeBody(ctx, gen, exc);
+    } else if (kind == 2) {
+        // suspendedYield 的 return 值 await 失败：以 throw completion 恢复函数体。
+        Value* intr = ctx->createInterrupt(InterruptKind::Throw, ag->resumePoint,
+                                           asException(ctx, reason));
+        resumeBody(ctx, gen, intr);
     } else {
         ag->asyncState = AsyncGeneratorState::Completed;
         settleReject(ctx, ag, reason);
@@ -162,33 +193,25 @@ void awaitValue(IContext* ctx, Value* gen, Value* value, int kind) {
 
     Value* resolveFn = ctx->getProperty(ctor, "resolve");
     if (detail::isErrorValue(resolveFn)) {
-        ag->asyncState = AsyncGeneratorState::Completed;
-        settleReject(ctx, ag, reasonOf(resolveFn));
-        asyncGeneratorResumeNext(ctx, gen);
+        awaitAbrupt(ctx, gen, ag, resolveFn, kind);
         return;
     }
     Value* promise = ctx->call(resolveFn, ctor, 1, &value);
     if (detail::isErrorValue(promise)) {
-        ag->asyncState = AsyncGeneratorState::Completed;
-        settleReject(ctx, ag, reasonOf(promise));
-        asyncGeneratorResumeNext(ctx, gen);
+        awaitAbrupt(ctx, gen, ag, promise, kind);
         return;
     }
 
     Value* thenFn = ctx->getProperty(promise, "then");
     if (detail::isErrorValue(thenFn)) {
-        ag->asyncState = AsyncGeneratorState::Completed;
-        settleReject(ctx, ag, reasonOf(thenFn));
-        asyncGeneratorResumeNext(ctx, gen);
+        awaitAbrupt(ctx, gen, ag, thenFn, kind);
         return;
     }
 
     Value* onFulfilled = ctx->createNativeFunction(awaitFulfilled, 1);
     Value* onRejected = ctx->createNativeFunction(awaitRejected, 1);
     if (onFulfilled == ctx->oomValue() || onRejected == ctx->oomValue()) {
-        ag->asyncState = AsyncGeneratorState::Completed;
-        settleReject(ctx, ag, ctx->oomValue());
-        asyncGeneratorResumeNext(ctx, gen);
+        awaitAbrupt(ctx, gen, ag, ctx->oomValue(), kind);
         return;
     }
     // 捕获生成器与 kind：job 在后续微任务执行，必须让 GC 保活生成器。
@@ -202,9 +225,7 @@ void awaitValue(IContext* ctx, Value* gen, Value* value, int kind) {
     Value* args[2] = {onFulfilled, onRejected};
     Value* r = ctx->call(thenFn, promise, 2, args);
     if (detail::isErrorValue(r)) {
-        ag->asyncState = AsyncGeneratorState::Completed;
-        settleReject(ctx, ag, reasonOf(r));
-        asyncGeneratorResumeNext(ctx, gen);
+        awaitAbrupt(ctx, gen, ag, r, kind);
     }
 }
 
@@ -403,9 +424,11 @@ void asyncGeneratorResumeNext(IContext* ctx, Value* gen) {
             sent = req.value;
             break;
         case AsyncGeneratorRequestType::Return:
-            sent = ctx->createInterrupt(InterruptKind::Return, ag->resumePoint,
-                                        req.value);
-            break;
+            // §27.6.3.5 步骤 7.c：suspendedYield 的 return 先进入 awaiting-return，
+            // 对值做 PromiseResolve 后再以 return/throw completion 恢复函数体。
+            ag->asyncState = AsyncGeneratorState::AwaitingReturn;
+            awaitValue(ctx, gen, req.value, 2);
+            return;
         case AsyncGeneratorRequestType::Throw:
             sent = ctx->createInterrupt(InterruptKind::Throw, ag->resumePoint,
                                         asException(ctx, req.value));
