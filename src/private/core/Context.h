@@ -152,6 +152,8 @@ class Context : public IContext {
     Value* stringIteratorPrototype_ = nullptr;
     Value* iteratorWrapperPrototype_ = nullptr;
     Value* iteratorHelperPrototype_ = nullptr;
+    // %RegExpStringIteratorPrototype%（惰性建立，pin 作 GC 根）。
+    Value* regexpStringIteratorPrototype_ = nullptr;
     // 集合原型与迭代器原型（ES2024 §24）
     Value* mapPrototype_ = nullptr;
     Value* setPrototype_ = nullptr;
@@ -705,6 +707,20 @@ public:
     }
     Value* iteratorPrototype() const override { return iteratorPrototype_; }
     Value* iteratorCtor() const override { return iteratorCtor_; }
+    Value* regexpStringIteratorPrototype() const override {
+        return regexpStringIteratorPrototype_;
+    }
+    void setRegExpStringIteratorPrototype(Value* proto) override {
+        if (regexpStringIteratorPrototype_ == proto) return;
+        if (regexpStringIteratorPrototype_ != nullptr) {
+            regexpStringIteratorPrototype_->pinRefDec();
+        }
+        regexpStringIteratorPrototype_ = proto;
+        if (proto != nullptr) {
+            proto->pinRefInc();
+            memberRoots_.push_back(proto);
+        }
+    }
     void setIteratorHelperPrototype(Value* proto) override {
         iteratorHelperPrototype_ = proto;
     }

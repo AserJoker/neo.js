@@ -888,10 +888,15 @@ public:
         std::string_view bindName = {}) = 0;
 
     // createRegExpStringIterator: 创建 @@matchAll 的惰性迭代器
-    // （ES2024 §22.2.9）。原型挂 %Iterator.prototype%，next 由调用方定义。
+    // （ES2024 §22.2.9）。原型挂 %RegExpStringIteratorPrototype%。
     virtual Value* createRegExpStringIterator(Value* regexp, Value* string,
                                               bool global, bool unicode,
                                               std::string_view bindName = {}) = 0;
+
+    // %RegExpStringIteratorPrototype%（ES2024 §22.2.9.1）。首次需要时惰性建立，
+    // 由 Context 作为 GC 根持有。
+    virtual Value* regexpStringIteratorPrototype() const = 0;
+    virtual void setRegExpStringIteratorPrototype(Value* proto) = 0;
 
     // regexpPrototype / regexpCtor: %RegExp.prototype% 与 %RegExp% 构造函数。
     // 由 RegExpBuiltins 建立，生命周期与 Context 一致。

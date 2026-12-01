@@ -166,6 +166,50 @@ TEST(RegExpTest, StringReplaceAllStringPattern) {
     EXPECT_EQ(stringValue(result), "a-b-c");
 }
 
+TEST(RegExpTest, MatchAllIteratorPrototypeAndToStringTag) {
+    Fixture f;
+    Value* result = runScript(
+        f,
+        "var it = /./[Symbol.matchAll]('');\n"
+        "var p = Object.getPrototypeOf(it);\n"
+        "var iterProto = Object.getPrototypeOf(\n"
+        "    Object.getPrototypeOf([][Symbol.iterator]()));\n"
+        "var result = typeof p.next + '|' + p[Symbol.toStringTag] + '|' +\n"
+        "             (Object.getPrototypeOf(p) === iterProto);");
+    EXPECT_EQ(stringValue(result), "function|RegExp String Iterator|true");
+}
+
+TEST(RegExpTest, MatchAllIteratorCoercesMatchZeroToString) {
+    Fixture f;
+    Value* result = runScript(
+        f,
+        "var re = /./g;\n"
+        "var iter = re[Symbol.matchAll]('');\n"
+        "var internal;\n"
+        "RegExp.prototype.exec = function() {\n"
+        "  internal = this;\n"
+        "  return { get 0() { return { toString: function() { return ''; } }; } };\n"
+        "};\n"
+        "iter.next();\n"
+        "var result = internal.lastIndex;");
+    EXPECT_DOUBLE_EQ(numberValue(result), 1.0);
+}
+
+TEST(RegExpTest, MatchAllIteratorPropagatesToStringError) {
+    Fixture f;
+    Value* result = runScript(
+        f,
+        "var re = /./g;\n"
+        "var iter = re[Symbol.matchAll]('');\n"
+        "RegExp.prototype.exec = function() {\n"
+        "  return { get 0() { return { toString: function() { throw new Error('boom'); } }; } };\n"
+        "};\n"
+        "var result;\n"
+        "try { iter.next(); result = 'no'; }\n"
+        "catch (e) { result = e.message; }");
+    EXPECT_EQ(stringValue(result), "boom");
+}
+
 TEST(RegExpTest, StringSearch) {
     Fixture f;
     Value* result = runScript(f, "var result = 'abc'.search(/b/);");

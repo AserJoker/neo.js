@@ -1282,7 +1282,10 @@ Value* regexpStringIteratorNext(IContext* ctx, Value* self, size_t,
     if (data->global) {
         Value* matched = ctx->getProperty(match, "0");
         if (isError(matched)) return matched;
-        if (stringData(matched)->empty()) {
+        // 规范：matchStr = ToString(Get(match, "0"))（§22.2.9.1.1 步骤 11.a.i）。
+        Value* matchStr = detail::toStringValue(ctx, matched);
+        if (isError(matchStr)) return matchStr;
+        if (stringData(matchStr)->empty()) {
             std::size_t last = 0;
             Value* error = nullptr;
             if (!readLastIndex(ctx, data->regexp, last, error)) return error;
@@ -1373,20 +1376,34 @@ Value* regexpSymbolMatchAll(IContext* ctx, Value* self, size_t argc,
     const bool global = flags.find('g') != std::string::npos;
     const bool unicode = flags.find('u') != std::string::npos ||
                          flags.find('v') != std::string::npos;
+    // 确保 %RegExpStringIteratorPrototype% 已建立（惰性，单例）。
+    Value* iterProto = ctx->regexpStringIteratorPrototype();
+    if (iterProto == nullptr) {
+        iterProto = ctx->createObject();
+        if (isError(iterProto)) return iterProto;
+        PinGuard pinProto(iterProto);
+        if (ctx->iteratorPrototype() != nullptr) {
+            Value* r = ctx->setPrototype(iterProto, ctx->iteratorPrototype());
+            if (isError(r)) return r;
+        }
+        Value* next = ctx->createNativeFunction(regexpStringIteratorNext, 0);
+        if (isError(next)) return next;
+        PinGuard pinNext(next);
+        ctx->setFunctionName(next, "next");
+        if (isError(ctx->defineProperty(iterProto, "next", next, true, false, true)))
+            return ctx->oomValue();
+        Value* tag = ctx->createString("RegExp String Iterator");
+        if (isError(tag)) return tag;
+        if (isError(ctx->defineProperty(
+                iterProto, ctx->getWellKnownSymbol(WellKnownSymbol::ToStringTag),
+                tag, false, false, true)))
+            return ctx->oomValue();
+        ctx->setRegExpStringIteratorPrototype(iterProto);
+    }
+
     Value* iterator =
         ctx->createRegExpStringIterator(matcher, input, global, unicode);
     if (isError(iterator)) return iterator;
-
-    Value* next = ctx->createNativeFunction(regexpStringIteratorNext, 0);
-    if (isError(next)) return next;
-    ctx->setFunctionName(next, "next");
-    if (isError(ctx->defineProperty(iterator, "next", next, true, false, true)))
-        return ctx->oomValue();
-    if (isError(ctx->defineProperty(
-            iterator,
-            ctx->getWellKnownSymbol(WellKnownSymbol::ToStringTag),
-            ctx->createString("RegExp String Iterator"), false, false, true)))
-        return ctx->oomValue();
     return iterator;
 }
 

@@ -2836,8 +2836,13 @@ Value* Context::createRegExpStringIterator(Value* regexp, Value* string,
     d->unicode = unicode;
     d->done = false;
     Value* iter = createTracked(getRegExpStringIteratorType(), d, bindName);
-    if (iter != oomValue_ && iteratorPrototype_ != nullptr) {
-        static_cast<ObjectData*>(iter->data())->prototype = iteratorPrototype_;
+    if (iter != oomValue_) {
+        Value* proto = regexpStringIteratorPrototype_ != nullptr
+                           ? regexpStringIteratorPrototype_
+                           : iteratorPrototype_;
+        if (proto != nullptr) {
+            static_cast<ObjectData*>(iter->data())->prototype = proto;
+        }
     }
     return iter;
 }
