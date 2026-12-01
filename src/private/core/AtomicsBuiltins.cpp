@@ -12,6 +12,8 @@
 
 #include "core/IContext.h"
 #include "core/IType.h"
+#include "core/PromiseCapability.h"
+#include "core/Scope.h"
 #include "core/Value.h"
 #include "core/types/ArrayBuffer.h"
 #include "core/types/Number.h"
@@ -30,7 +32,9 @@
 #include <memory>
 #include <mutex>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
+#include <vector>
 
 namespace neo::core {
 
@@ -300,15 +304,34 @@ Value* atomicsIsLockFree(IContext* ctx, Value* /*self*/, size_t argc,
 
 // —— wait / notify ——
 
+struct WaitQueue;
+
+// waitAsync 的异步等待者。resolve/promise 属 owner 线程，仅在 owner 线程访问；
+// notify 可能来自其他线程，故只设置 settled 并投递外部任务完成结算。
+struct AsyncWaiter {
+    IContext* ctx = nullptr;
+    Value* resolve = nullptr;
+    Value* promise = nullptr;
+    std::shared_ptr<WaitQueue> queue;
+    uint64_t id = 0;
+    uint64_t timeoutTaskId = 0;
+    std::atomic<bool> settled{false};
+};
+
 struct WaitQueue {
     std::mutex mutex;
     std::condition_variable cv;
     size_t waiting = 0;  // 当前等待者
     size_t woken = 0;    // 已通知但尚未返回的等待者
+    std::vector<std::shared_ptr<AsyncWaiter>> asyncWaiters;
 };
 
 std::mutex g_queuesMutex;
 std::map<std::pair<const void*, size_t>, std::shared_ptr<WaitQueue>> g_queues;
+
+std::mutex g_asyncWaitersMutex;
+std::unordered_map<uint64_t, std::shared_ptr<AsyncWaiter>> g_asyncWaiters;
+std::atomic<uint64_t> g_nextAsyncWaiterId{1};
 
 std::shared_ptr<WaitQueue> waitQueueFor(const void* block, size_t offset) {
     std::lock_guard<std::mutex> lock(g_queuesMutex);
@@ -316,6 +339,57 @@ std::shared_ptr<WaitQueue> waitQueueFor(const void* block, size_t offset) {
     std::shared_ptr<WaitQueue>& queue = g_queues[key];
     if (!queue) queue = std::make_shared<WaitQueue>();
     return queue;
+}
+
+// 读取 native 函数闭包作用域中的捕获值。
+Value* capturedValue(IContext* ctx, const char* name) {
+    Scope* cur = ctx->current();
+    Scope* closure = cur != nullptr ? cur->parent() : nullptr;
+    return closure != nullptr ? closure->lookup(name) : nullptr;
+}
+
+// 在 owner 线程结算一个异步等待者：从队列/注册表摘除、取消超时任务、
+// 以 text 解析 promise，并归还 resolve/promise 的 pin。
+// 调用前须已通过 settled.exchange(true) 认领该等待者。
+void settleAsyncWaiter(IContext* ctx, const std::shared_ptr<AsyncWaiter>& w,
+                       const char* text) {
+    if (w->timeoutTaskId != 0) ctx->cancelTask(w->timeoutTaskId);
+    {
+        std::lock_guard<std::mutex> lock(w->queue->mutex);
+        auto& list = w->queue->asyncWaiters;
+        list.erase(std::remove(list.begin(), list.end(), w), list.end());
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_asyncWaitersMutex);
+        g_asyncWaiters.erase(w->id);
+    }
+    Value* textValue = ctx->createString(text);
+    if (textValue != ctx->oomValue()) {
+        Value* args[1] = {textValue};
+        ctx->call(w->resolve, ctx->createUndefined(), 1, args);
+    }
+    w->resolve->pinRefDec();
+    w->promise->pinRefDec();
+}
+
+// 超时任务：按捕获的 id 找回等待者并以 "timed-out" 结算。
+Value* waitAsyncTimeout(IContext* ctx, Value*, size_t, Value*[]) {
+    Value* idValue = capturedValue(ctx, "__id");
+    if (idValue == nullptr || idValue->type()->kind() != TypeKind::Number) {
+        return ctx->createUndefined();
+    }
+    const uint64_t id = static_cast<uint64_t>(
+        static_cast<NumberData*>(idValue->data())->value);
+    std::shared_ptr<AsyncWaiter> w;
+    {
+        std::lock_guard<std::mutex> lock(g_asyncWaitersMutex);
+        auto it = g_asyncWaiters.find(id);
+        if (it != g_asyncWaiters.end()) w = it->second;
+    }
+    if (w != nullptr && !w->settled.exchange(true)) {
+        settleAsyncWaiter(ctx, w, "timed-out");
+    }
+    return ctx->createUndefined();
 }
 
 // wait 只接受 Int32Array / BigInt64Array（规范 WaitableIntegerTypedArray）。
@@ -437,12 +511,37 @@ Value* atomicsNotify(IContext* ctx, Value* /*self*/, size_t argc,
     if (!t.shared) return ctx->createNumber(0.0);
 
     std::shared_ptr<WaitQueue> queue = waitQueueFor(t.block, t.byteOffset);
-    std::lock_guard<std::mutex> lock(queue->mutex);
-    const size_t available =
-        queue->waiting > queue->woken ? queue->waiting - queue->woken : 0;
-    const size_t woken = std::min(count, available);
-    queue->woken += woken;
-    if (woken > 0) queue->cv.notify_all();
+    std::vector<std::shared_ptr<AsyncWaiter>> asyncToWake;
+    size_t woken = 0;
+    {
+        std::lock_guard<std::mutex> lock(queue->mutex);
+        const size_t available =
+            queue->waiting > queue->woken ? queue->waiting - queue->woken : 0;
+        const size_t syncWoken = std::min(count, available);
+        queue->woken += syncWoken;
+        woken = syncWoken;
+        if (syncWoken > 0) queue->cv.notify_all();
+
+        // 异步等待者与同步等待者共享 count 配额。
+        size_t remaining = count - syncWoken;
+        auto& list = queue->asyncWaiters;
+        for (auto it = list.begin(); it != list.end() && remaining > 0;) {
+            std::shared_ptr<AsyncWaiter> w = *it;
+            if (w->settled.exchange(true)) {
+                it = list.erase(it);
+                continue;
+            }
+            it = list.erase(it);
+            asyncToWake.push_back(std::move(w));
+            ++woken;
+            --remaining;
+        }
+    }
+    // 结算在 owner 线程执行：notify 可能来自其他 worker 线程。
+    for (const auto& w : asyncToWake) {
+        w->ctx->postExternalTask(
+            [w](IContext* c) { settleAsyncWaiter(c, w, "ok"); });
+    }
     return ctx->createNumber(static_cast<double>(woken));
 }
 
@@ -495,11 +594,48 @@ Value* atomicsWaitAsync(IContext* ctx, Value* /*self*/, size_t argc,
         if (text == ctx->oomValue()) return text;
         return makeWaitAsyncResult(ctx, false, text);
     }
-    // 真实异步等待需要事件循环/worker 协作；当前返回未决 Promise
-    // （对应测试均标记 async 且由 runner 跳过）。
-    Value* promise = ctx->createPromise();
-    if (promise == ctx->oomValue()) return promise;
-    return makeWaitAsyncResult(ctx, true, promise);
+    Value* ctor = ctx->promiseCtor();
+    if (ctor == nullptr) {
+        return detail::typeError(ctx, "Promise intrinsic is not available");
+    }
+    PromiseCapability cap;
+    if (Value* err = createPromiseCapability(ctx, ctor, cap)) return err;
+
+    auto waiter = std::make_shared<AsyncWaiter>();
+    waiter->ctx = ctx;
+    waiter->resolve = cap.resolve;
+    waiter->promise = cap.promise;
+    waiter->queue = waitQueueFor(t.block, t.byteOffset);
+    waiter->id = g_nextAsyncWaiterId.fetch_add(1);
+    // 等待期间 promise/resolve 不在任何 GC 根上，显式钉住。
+    waiter->resolve->pinRefInc();
+    waiter->promise->pinRefInc();
+    {
+        std::lock_guard<std::mutex> lock(waiter->queue->mutex);
+        waiter->queue->asyncWaiters.push_back(waiter);
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_asyncWaitersMutex);
+        g_asyncWaiters[waiter->id] = waiter;
+    }
+
+    // 有限超时：投递宏任务，到期未通知则以 "timed-out" 结算。
+    if (!std::isinf(timeoutMs)) {
+        FunctionCreateOptions opts;
+        opts.constructible = false;
+        opts.hasPrototypeProperty = false;
+        Value* fn = ctx->createNativeFunction(waitAsyncTimeout, 0, {}, opts);
+        if (fn == ctx->oomValue()) return fn;
+        Value* idValue =
+            ctx->createNumber(static_cast<double>(waiter->id));
+        if (idValue == ctx->oomValue()) return idValue;
+        ctx->captureValue(fn, "__id", idValue);
+        const uint64_t delay = timeoutMs > 0.0
+                                   ? static_cast<uint64_t>(timeoutMs)
+                                   : 0;
+        waiter->timeoutTaskId = ctx->postTask(fn, delay);
+    }
+    return makeWaitAsyncResult(ctx, true, cap.promise);
 }
 
 // —— 注册 ——

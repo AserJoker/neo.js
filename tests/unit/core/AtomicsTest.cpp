@@ -11,6 +11,7 @@
 #include "core/types/BigInt.h"
 #include "core/types/Boolean.h"
 #include "core/types/Number.h"
+#include "core/types/Promise.h"
 #include "core/types/String.h"
 #include "core/types/TypeBehavior.h"
 #include "infra/Console.h"
@@ -29,7 +30,9 @@ using neo::bigint::BigInt;
 using neo::core::BooleanData;
 using neo::core::IContext;
 using neo::core::NumberData;
+using neo::core::PromiseState;
 using neo::core::TypeKind;
+using neo::core::asPromise;
 using neo::core::Value;
 using neo::core::createContext;
 using neo::infra::Console;
@@ -242,4 +245,31 @@ TEST(AtomicsTest, WaitRejectedOnMainContext) {
     EXPECT_EQ(numOf(atomics3(f, "notify", ta, f.ctx->createNumber(0),
                              f.ctx->createNumber(1))),
               0.0);
+}
+
+TEST(AtomicsTest, WaitAsyncNotifyResolvesOk) {
+    Fixture f;
+    Value* sab = f.sharedBuffer(16);
+    Value* ta = f.view("Int32Array", sab);
+    ASSERT_FALSE(isError(ta));
+
+    Value* res = atomics3(f, "waitAsync", ta, f.ctx->createNumber(0),
+                          f.ctx->createNumber(0));
+    ASSERT_FALSE(isError(res));
+    Value* async = f.ctx->getProperty(res, f.ctx->createString("async"));
+    EXPECT_TRUE(boolOf(async));
+    Value* promise = f.ctx->getProperty(res, f.ctx->createString("value"));
+    ASSERT_EQ(promise->type()->kind(), TypeKind::Promise);
+    EXPECT_EQ(asPromise(promise)->state, PromiseState::Pending);
+
+    // notify 唤醒异步等待者并返回唤醒数量。
+    EXPECT_DOUBLE_EQ(numOf(atomics3(f, "notify", ta, f.ctx->createNumber(0),
+                                    f.ctx->createNumber(1))),
+                     1.0);
+    while (f.ctx->hasRunnableTask()) (void)f.ctx->runOneTask();
+
+    ASSERT_EQ(asPromise(promise)->state, PromiseState::Fulfilled);
+    Value* outcome = asPromise(promise)->result;
+    ASSERT_EQ(outcome->type()->kind(), TypeKind::String);
+    EXPECT_EQ(static_cast<neo::core::StringData*>(outcome->data())->value, "ok");
 }
