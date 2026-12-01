@@ -691,45 +691,41 @@ bool RegexParser::parseVClassEscape(ClassItem& item, bool& singleCodePoint,
             }
             auto leaf = std::make_shared<CharacterClass>(start);
             std::vector<std::uint32_t> current;
-            bool any = false;
-            while (!atEnd() && peek() != '}') {
-                if (peek() == '|') {
-                    if (current.size() != 1) {
-                        fail(start, "properties of strings not implemented");
-                        return false;
-                    }
-                    ClassItem alt;
-                    alt.kind = ClassItem::Kind::Range;
-                    alt.offset = start;
-                    alt.from = current[0];
-                    alt.to = current[0];
-                    leaf->items.push_back(alt);
-                    current.clear();
-                    advance();
-                    any = true;
-                    continue;
-                }
-                if (peek() == '\\') {
+            // 每个替代项：单码点落 Range，多码点落 String（v 模式字符串集合）。
+            auto flush = [&]() -> bool {
+                if (current.empty()) {
                     fail(start, "Invalid \\q escape");
                     return false;
                 }
-                current.push_back(advance());
+                ClassItem alt;
+                alt.offset = start;
+                if (current.size() == 1) {
+                    alt.kind = ClassItem::Kind::Range;
+                    alt.from = current[0];
+                    alt.to = current[0];
+                } else {
+                    alt.kind = ClassItem::Kind::String;
+                    alt.chars = current;
+                }
+                leaf->items.push_back(std::move(alt));
+                current.clear();
+                return true;
+            };
+            while (!atEnd() && peek() != '}') {
+                if (peek() == '|') {
+                    if (!flush()) return false;
+                    advance();
+                    continue;
+                }
+                std::uint32_t ch = 0;
+                if (!parseClassStringChar(ch)) return false;
+                current.push_back(ch);
             }
             if (!eat('}')) {
                 fail(start, "Unterminated \\q escape");
                 return false;
             }
-            if (current.size() != 1) {
-                fail(start, "properties of strings not implemented");
-                return false;
-            }
-            ClassItem alt;
-            alt.kind = ClassItem::Kind::Range;
-            alt.offset = start;
-            alt.from = current[0];
-            alt.to = current[0];
-            leaf->items.push_back(alt);
-            (void)any;
+            if (!flush()) return false;
             item.kind = ClassItem::Kind::Nested;
             item.offset = start;
             item.nested = std::move(leaf);
@@ -873,6 +869,106 @@ bool RegexParser::parseVClassEscape(ClassItem& item, bool& singleCodePoint,
     singleCodePoint = true;
     codePoint = cp;
     return true;
+}
+
+bool RegexParser::parseClassStringChar(std::uint32_t& codePoint) {
+    if (atEnd()) {
+        fail(here(), "Unterminated \\q escape");
+        return false;
+    }
+    if (peek() != '\\') {
+        codePoint = advance();
+        return true;
+    }
+    const std::size_t start = here();
+    advance();  // '\'
+    if (atEnd()) {
+        fail(start, "\\ at end of pattern");
+        return false;
+    }
+    const std::uint32_t cp = peek();
+    switch (cp) {
+        case 'f':
+        case 'n':
+        case 'r':
+        case 't':
+        case 'v':
+            advance();
+            codePoint = cp == 'f'   ? 0x0Cu
+                        : cp == 'n' ? 0x0Au
+                        : cp == 'r' ? 0x0Du
+                        : cp == 't' ? 0x09u
+                                    : 0x0Bu;
+            return true;
+        case '0':
+            advance();
+            if (!atEnd() && isAsciiDigit(peek())) {
+                fail(start, "Invalid decimal escape");
+                return false;
+            }
+            codePoint = 0;
+            return true;
+        case 'x': {
+            advance();
+            std::uint32_t value = 0;
+            if (!parseHex(2, value)) {
+                fail(start, "Invalid escape");
+                return false;
+            }
+            codePoint = value;
+            return true;
+        }
+        case 'u': {
+            advance();
+            std::uint32_t value = 0;
+            bool ok = false;
+            if (eat('{')) {
+                const std::size_t begin = here();
+                std::uint32_t digits = 0;
+                while (!atEnd() && peek() != '}') {
+                    const int digit = hexValue(peek());
+                    if (digit < 0 || value > 0x10FFFFu / 16u) {
+                        fail(begin, "Invalid Unicode escape");
+                        return false;
+                    }
+                    value = value * 16u + static_cast<std::uint32_t>(digit);
+                    if (value > 0x10FFFFu) {
+                        fail(begin, "Invalid Unicode escape");
+                        return false;
+                    }
+                    advance();
+                    ++digits;
+                }
+                if (digits == 0 || !eat('}')) {
+                    fail(begin, "Invalid Unicode escape");
+                    return false;
+                }
+                ok = true;
+            } else {
+                ok = parseHex(4, value);
+                if (ok) combineLeadSurrogate(value);
+            }
+            if (!ok) {
+                fail(start, "Invalid escape");
+                return false;
+            }
+            codePoint = value;
+            return true;
+        }
+        case 'c': {
+            advance();
+            if (atEnd() || !isAsciiLetter(peek())) {
+                fail(start, "Invalid control escape");
+                return false;
+            }
+            codePoint = advance() % 32;
+            return true;
+        }
+        default:
+            // ClassSetReservedPunctuator / 身份转义：取字符本身。
+            codePoint = advance();
+            return true;
+    }
 }
 
 bool RegexParser::parseClassAtom(ClassItem& item) {

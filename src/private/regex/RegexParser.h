@@ -59,6 +59,8 @@ private:
                          std::uint32_t& codePoint);
     bool parseVClassEscape(ClassItem& item, bool& singleCodePoint,
                            std::uint32_t& codePoint);
+    // \q{...} 内的一个 ClassSetCharacter（字面量或转义），返回码点。
+    bool parseClassStringChar(std::uint32_t& codePoint);
     NodePtr parseAtomEscape();
     bool parseClassAtom(ClassItem& item);
     bool parseClassEscape(ClassItem& item);

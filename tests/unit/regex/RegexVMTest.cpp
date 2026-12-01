@@ -522,10 +522,11 @@ TEST(RegexVMTest, VModeReservedDashRequiresEscape) {
     expectMatch(f.exec(escaped, "-"), 0, 1);
 }
 
-TEST(RegexVMTest, VModeRejectsMultiCodePointQ) {
+TEST(RegexVMTest, VModeMultiCodePointQString) {
     Fixture f;
-    expectCompileError(f.compile("[\\q{ab}]", "v"),
-                       "properties of strings not implemented");
+    auto compiled = f.compile("[\\q{ab}]", "v");
+    expectMatch(f.exec(compiled, "ab"), 0, 2);
+    EXPECT_FALSE(f.exec(compiled, "a").matched());
 }
 
 // —— R5：Annex B 兼容 ——
@@ -820,4 +821,39 @@ TEST(RegexVMTest, InlineModifiersAffectNegatedSets) {
     auto notWord = f.compile("(?i:\\W)", "u");
     EXPECT_FALSE(f.execUtf16(notWord, u"\u017F").matched());
     expectMatch(f.execUtf16(notWord, u"!"), 0, 1);
+}
+
+TEST(RegexVMTest, VModeStringSetUnion) {
+    Fixture f;
+    auto two = f.compile("^[\\q{ab|cd}]+$", "v");
+    expectMatch(f.exec(two, "ab"), 0, 2);
+    expectMatch(f.exec(two, "cdab"), 0, 4);
+    EXPECT_FALSE(f.exec(two, "a").matched());
+    EXPECT_FALSE(f.exec(two, "abc").matched());
+}
+
+TEST(RegexVMTest, VModeStringSetUnionWithCharacters) {
+    Fixture f;
+    auto mixed = f.compile("^[\\q{ab}c]+$", "v");
+    expectMatch(f.exec(mixed, "abc"), 0, 3);
+    expectMatch(f.exec(mixed, "cab"), 0, 3);
+    EXPECT_FALSE(f.exec(mixed, "a").matched());
+}
+
+TEST(RegexVMTest, VModeStringSetIntersectionAndSubtraction) {
+    Fixture f;
+    auto intersection = f.compile("^[\\q{ab|cd}&&\\q{cd|ef}]+$", "v");
+    expectMatch(f.exec(intersection, "cd"), 0, 2);
+    EXPECT_FALSE(f.exec(intersection, "ab").matched());
+
+    auto difference = f.compile("^[\\q{ab|cd}--\\q{cd}]+$", "v");
+    expectMatch(f.exec(difference, "ab"), 0, 2);
+    EXPECT_FALSE(f.exec(difference, "cd").matched());
+}
+
+TEST(RegexVMTest, VModeStringSetUnicodeEscapeInQ) {
+    Fixture f;
+    auto escaped = f.compile("^[\\q{a\\u0062}]+$", "v");
+    expectMatch(f.exec(escaped, "ab"), 0, 2);
+    EXPECT_FALSE(f.exec(escaped, "a").matched());
 }

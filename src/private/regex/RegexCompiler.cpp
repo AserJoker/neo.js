@@ -160,40 +160,89 @@ void RegexCompiler::compileCharacter(const Character& node) {
 }
 
 void RegexCompiler::compileCharacterClass(const CharacterClass& node) {
-    CharClassTable table;
-    table.negated = node.negated;
-    collectClassRanges(node, table.ranges);
+    ClassSet set;
+    collectClassSet(node, set);
     if (failed_) return;
-    normalize(table.ranges);
-    program_.classes.push_back(std::move(table));
-    emit(OpCode::CharClass,
-         static_cast<std::uint32_t>(program_.classes.size() - 1));
+    normalize(set.ranges);
+    // 取反是「字符全集」上的补集：多码点字符串不参与补集。
+    if (node.negated) set.strings.clear();
+
+    auto emitCharClass = [&]() {
+        CharClassTable table;
+        table.negated = node.negated;
+        table.ranges = std::move(set.ranges);
+        program_.classes.push_back(std::move(table));
+        emit(OpCode::CharClass,
+             static_cast<std::uint32_t>(program_.classes.size() - 1));
+    };
+
+    if (set.strings.empty()) {
+        emitCharClass();
+        return;
+    }
+
+    // 字符串集合编译为「逐项字面量序列 + 末尾字符类」的交替。
+    std::vector<std::uint32_t> jumps;
+    for (const std::vector<std::uint32_t>& chars : set.strings) {
+        const std::uint32_t split = emit(OpCode::Split, 0, 0);
+        patchA(split, here());
+        if (reverse_) {
+            for (auto it = chars.rbegin(); it != chars.rend(); ++it) {
+                emit(OpCode::Char, *it);
+            }
+        } else {
+            for (std::uint32_t ch : chars) emit(OpCode::Char, ch);
+        }
+        jumps.push_back(emit(OpCode::Jmp, 0));
+        patchB(split, here());
+    }
+    emitCharClass();
+    const std::uint32_t end = here();
+    for (std::uint32_t jump : jumps) patchA(jump, end);
 }
 
-void RegexCompiler::collectClassRanges(const CharacterClass& node,
-                                       std::vector<CharRange>& out) {
+void RegexCompiler::collectClassSet(const CharacterClass& node,
+                                    ClassSet& out) {
     if (node.left && node.right) {
-        std::vector<CharRange> left;
-        std::vector<CharRange> right;
-        collectClassRanges(*node.left, left);
+        ClassSet left;
+        ClassSet right;
+        collectClassSet(*node.left, left);
         if (failed_) return;
-        collectClassRanges(*node.right, right);
+        collectClassSet(*node.right, right);
         if (failed_) return;
         switch (node.setOp) {
             case CharacterClass::SetOp::Union:
-                out.insert(out.end(), left.begin(), left.end());
-                out.insert(out.end(), right.begin(), right.end());
+                out.ranges.insert(out.ranges.end(), left.ranges.begin(),
+                                  left.ranges.end());
+                out.ranges.insert(out.ranges.end(), right.ranges.begin(),
+                                  right.ranges.end());
+                out.strings.insert(out.strings.end(), left.strings.begin(),
+                                   left.strings.end());
+                out.strings.insert(out.strings.end(), right.strings.begin(),
+                                   right.strings.end());
                 break;
             case CharacterClass::SetOp::Intersection: {
-                std::vector<CharRange> result =
-                    intersectRanges(std::move(left), std::move(right));
-                out.insert(out.end(), result.begin(), result.end());
+                std::vector<CharRange> ranges =
+                    intersectRanges(std::move(left.ranges),
+                                    std::move(right.ranges));
+                out.ranges.insert(out.ranges.end(), ranges.begin(),
+                                  ranges.end());
+                std::vector<std::vector<std::uint32_t>> strings =
+                    intersectStrings(left.strings, right.strings);
+                out.strings.insert(out.strings.end(), strings.begin(),
+                                   strings.end());
                 break;
             }
             case CharacterClass::SetOp::Subtraction: {
-                std::vector<CharRange> result =
-                    subtractRanges(std::move(left), std::move(right));
-                out.insert(out.end(), result.begin(), result.end());
+                std::vector<CharRange> ranges =
+                    subtractRanges(std::move(left.ranges),
+                                   std::move(right.ranges));
+                out.ranges.insert(out.ranges.end(), ranges.begin(),
+                                  ranges.end());
+                std::vector<std::vector<std::uint32_t>> strings =
+                    subtractStrings(left.strings, right.strings);
+                out.strings.insert(out.strings.end(), strings.begin(),
+                                   strings.end());
                 break;
             }
         }
@@ -203,13 +252,14 @@ void RegexCompiler::collectClassRanges(const CharacterClass& node,
     for (const ClassItem& item : node.items) {
         switch (item.kind) {
             case ClassItem::Kind::Range:
-                out.push_back(CharRange{item.from, item.to});
+                out.ranges.push_back(CharRange{item.from, item.to});
                 break;
             case ClassItem::Kind::Escape: {
                 CharClassTable temp;
                 appendEscape(temp, item.escape,
                              (currentModifiers_ & kModifierIgnoreCase) != 0);
-                out.insert(out.end(), temp.ranges.begin(), temp.ranges.end());
+                out.ranges.insert(out.ranges.end(), temp.ranges.begin(),
+                                  temp.ranges.end());
                 break;
             }
             case ClassItem::Kind::Property: {
@@ -225,34 +275,71 @@ void RegexCompiler::collectClassRanges(const CharacterClass& node,
                                                property.ranges[i].to});
                 }
                 if (item.negated) {
-                    appendComplement(out, std::move(ranges));
+                    appendComplement(out.ranges, std::move(ranges));
                 } else {
-                    out.insert(out.end(), ranges.begin(), ranges.end());
+                    out.ranges.insert(out.ranges.end(), ranges.begin(),
+                                      ranges.end());
                 }
                 break;
             }
             case ClassItem::Kind::Nested: {
                 if (!item.nested) break;
-                std::vector<CharRange> ranges;
-                collectClassRanges(*item.nested, ranges);
+                ClassSet nested;
+                collectClassSet(*item.nested, nested);
                 if (failed_) return;
                 if (item.nested->negated) {
-                    appendComplement(out, std::move(ranges));
+                    appendComplement(out.ranges, std::move(nested.ranges));
                 } else {
-                    out.insert(out.end(), ranges.begin(), ranges.end());
+                    out.ranges.insert(out.ranges.end(), nested.ranges.begin(),
+                                      nested.ranges.end());
+                    out.strings.insert(out.strings.end(), nested.strings.begin(),
+                                       nested.strings.end());
                 }
                 break;
             }
             case ClassItem::Kind::String:
-                if (item.chars.size() != 1) {
-                    error(item.offset,
-                          "properties of strings not implemented");
-                    return;
+                // 单码点字符串等价于字符，多码点保留为字符串集合元素。
+                if (item.chars.size() == 1) {
+                    out.ranges.push_back(
+                        CharRange{item.chars[0], item.chars[0]});
+                } else if (!item.chars.empty()) {
+                    out.strings.push_back(item.chars);
                 }
-                out.push_back(CharRange{item.chars[0], item.chars[0]});
                 break;
         }
     }
+}
+
+std::vector<std::vector<std::uint32_t>> RegexCompiler::intersectStrings(
+    const std::vector<std::vector<std::uint32_t>>& left,
+    const std::vector<std::vector<std::uint32_t>>& right) {
+    std::vector<std::vector<std::uint32_t>> out;
+    for (const auto& candidate : left) {
+        for (const auto& other : right) {
+            if (candidate == other) {
+                out.push_back(candidate);
+                break;
+            }
+        }
+    }
+    return out;
+}
+
+std::vector<std::vector<std::uint32_t>> RegexCompiler::subtractStrings(
+    const std::vector<std::vector<std::uint32_t>>& left,
+    const std::vector<std::vector<std::uint32_t>>& right) {
+    std::vector<std::vector<std::uint32_t>> out;
+    for (const auto& candidate : left) {
+        bool found = false;
+        for (const auto& other : right) {
+            if (candidate == other) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) out.push_back(candidate);
+    }
+    return out;
 }
 
 std::vector<CharRange> RegexCompiler::intersectRanges(

@@ -55,12 +55,22 @@ private:
     void appendEscape(CharClassTable& table, ClassItem::EscapeKind kind,
                       bool ignoreCase);
     void appendProperty(CharClassTable& table, const ClassItem& item);
-    void collectClassRanges(const CharacterClass& node,
-                            std::vector<CharRange>& out);
+    // v 模式字符类求值结果：单码点用 ranges 表示，多码点字符串单独保存。
+    struct ClassSet {
+        std::vector<CharRange> ranges;
+        std::vector<std::vector<std::uint32_t>> strings;
+    };
+    void collectClassSet(const CharacterClass& node, ClassSet& out);
     static std::vector<CharRange> intersectRanges(
         std::vector<CharRange> left, std::vector<CharRange> right);
     static std::vector<CharRange> subtractRanges(
         std::vector<CharRange> left, std::vector<CharRange> right);
+    static std::vector<std::vector<std::uint32_t>> intersectStrings(
+        const std::vector<std::vector<std::uint32_t>>& left,
+        const std::vector<std::vector<std::uint32_t>>& right);
+    static std::vector<std::vector<std::uint32_t>> subtractStrings(
+        const std::vector<std::vector<std::uint32_t>>& left,
+        const std::vector<std::vector<std::uint32_t>>& right);
     void emitLegacyOctal(const std::string& digits);
     static bool resolveProperty(std::string_view name,
                                 UnicodeProperty& property);
