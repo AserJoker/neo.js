@@ -189,6 +189,31 @@ TEST(AsyncNativeTest, AwaitNonPromiseAndKeepsBusinessLocal) {
     EXPECT_DOUBLE_EQ(num(d->result), 6.0);  // __x(1) + awaited(5)
 }
 
+// Await 走 PromiseResolve + PerformPromiseThen，不调用可覆写的
+// Promise.prototype.then（§27.7.5.1）。
+int g_thenCalls = 0;
+Value* countingThen(IContext* ctx, Value*, size_t, Value*[]) {
+    ++g_thenCalls;
+    return ctx->createUndefined();
+}
+
+TEST(AsyncNativeTest, AwaitDoesNotUseOverriddenThen) {
+    Fixture f;
+    g_thenCalls = 0;
+    Value* thenFn = f.ctx->createNativeFunction(countingThen, 2);
+    f.ctx->defineProperty(f.ctx->promisePrototype(), "then", thenFn, true, false,
+                          true);
+
+    Value* fn = f.makeAsync(awaitValueBody);
+    Value* p = f.call(fn);
+    f.drain();
+
+    PromiseData* d = asPromise(p);
+    ASSERT_EQ(d->state, PromiseState::Fulfilled);
+    EXPECT_DOUBLE_EQ(num(d->result), 6.0);
+    EXPECT_EQ(g_thenCalls, 0);
+}
+
 TEST(AsyncNativeTest, SequentialAwaitsKeepState) {
     Fixture f;
     Value* fn = f.makeAsync(sequentialBody);

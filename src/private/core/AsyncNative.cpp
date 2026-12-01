@@ -7,6 +7,7 @@
 #include "core/AsyncNative.h"
 
 #include "core/IContext.h"
+#include "core/PromiseBuiltins.h"
 #include "core/PromiseCapability.h"
 #include "core/Scope.h"
 #include "core/Value.h"
@@ -121,31 +122,9 @@ void resumeRejected(IContext* ctx, Value* co, Value* err, Value* resolve,
     driveAsyncCoroutineImpl(ctx, co, res, resolve, reject);
 }
 
-// Promise.resolve(awaitable).then(onFulfilled, onRejected)
+// Await(awaitable)：PromiseResolve + PerformPromiseThen（不经公共 then）。
 void awaitCoroutine(IContext* ctx, Value* co, Value* awaitable, Value* resolve,
                     Value* reject) {
-    Value* ctor = ctx->promiseCtor();
-    if (ctor == nullptr) {
-        Value* err = detail::typeError(ctx, "Promise is not initialized");
-        rejectWith(ctx, reject, reasonOf(err));
-        return;
-    }
-    Value* resolveFn = ctx->getProperty(ctor, "resolve");
-    if (detail::isErrorValue(resolveFn)) {
-        resumeRejected(ctx, co, resolveFn, resolve, reject);
-        return;
-    }
-    Value* promise = ctx->call(resolveFn, ctor, 1, &awaitable);
-    if (detail::isErrorValue(promise)) {
-        resumeRejected(ctx, co, promise, resolve, reject);
-        return;
-    }
-    Value* thenFn = ctx->getProperty(promise, "then");
-    if (detail::isErrorValue(thenFn)) {
-        resumeRejected(ctx, co, thenFn, resolve, reject);
-        return;
-    }
-
     Value* onFulfilled = ctx->createNativeFunction(awaitFulfilled, 1);
     Value* onRejected = ctx->createNativeFunction(awaitRejected, 1);
     if (onFulfilled == ctx->oomValue() || onRejected == ctx->oomValue()) {
@@ -160,8 +139,7 @@ void awaitCoroutine(IContext* ctx, Value* co, Value* awaitable, Value* resolve,
     ctx->captureValue(onRejected, "__resolve", resolve);
     ctx->captureValue(onRejected, "__reject", reject);
 
-    Value* args[2] = {onFulfilled, onRejected};
-    Value* r = ctx->call(thenFn, promise, 2, args);
+    Value* r = performAwait(ctx, awaitable, onFulfilled, onRejected);
     if (detail::isErrorValue(r)) {
         resumeRejected(ctx, co, r, resolve, reject);
     }

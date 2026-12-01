@@ -1299,6 +1299,22 @@ Value* createPromiseCapability(IContext* ctx, Value* ctor, PromiseCapability& ou
     return newPromiseCapability(ctx, ctor, out);
 }
 
+// Await(value)（§27.7.5.1）：PromiseResolve(%Promise%, value) 后
+// PerformPromiseThen(promise, onFulfilled, onRejected, NewPromiseCapability(%Promise%))。
+// 与公共 then 的差别：不读取 value.then、不做 SpeciesConstructor。
+Value* performAwait(IContext* ctx, Value* value, Value* onFulfilled,
+                    Value* onRejected) {
+    Value* ctor = ctx->promiseCtor();
+    if (ctor == nullptr) {
+        return detail::typeError(ctx, "Promise is not initialized");
+    }
+    Value* promise = promiseResolveCtor(ctx, ctor, value);
+    if (detail::isErrorValue(promise)) return promise;
+    PromiseCapability cap;
+    if (Value* err = createPromiseCapability(ctx, ctor, cap)) return err;
+    return performPromiseThen(ctx, promise, onFulfilled, onRejected, cap);
+}
+
 void promiseFulfill(IContext* ctx, Value* promise, Value* value) {
     fulfillPromise(ctx, promise, value);
 }

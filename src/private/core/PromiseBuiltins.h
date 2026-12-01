@@ -26,6 +26,13 @@ class Value;
 void promiseFulfill(IContext* ctx, Value* promise, Value* value);
 void promiseReject(IContext* ctx, Value* promise, Value* reason);
 
+// Await(value, onFulfilled, onRejected)（§27.7.5.1）：
+// PromiseResolve(%Promise%, value) 后直接 PerformPromiseThen。不读 value 的
+// then 属性、不经 SpeciesConstructor，仅 PromiseResolve 会按规范读一次
+// value.constructor。成功返回 nullptr，失败返回 Exception/Fatal。
+Value* performAwait(IContext* ctx, Value* value, Value* onFulfilled,
+                    Value* onRejected);
+
 // 建立 %Promise.prototype% 并注册 Promise 构造函数到 global。
 // Context 构造末尾调用一次。OOM 或注册失败返回 false（调用方 abort）。
 bool registerPromiseBuiltins(IContext* ctx);

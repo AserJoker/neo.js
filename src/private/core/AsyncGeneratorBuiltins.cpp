@@ -18,6 +18,7 @@
 
 #include "core/IContext.h"
 #include "core/IType.h"
+#include "core/PromiseBuiltins.h"
 #include "core/PromiseCapability.h"
 #include "core/Scope.h"
 #include "core/Value.h"
@@ -192,7 +193,7 @@ Value* awaitRejected(IContext* ctx, Value*, size_t argc, Value* argv[]) {
     return undefinedOf(ctx);
 }
 
-// —— Await(value)：Promise.resolve(value).then(onFulfilled, onRejected) ——
+// —— Await(value)：PromiseResolve + PerformPromiseThen（不经公共 then）——
 
 void awaitValue(IContext* ctx, Value* gen, Value* value, int kind,
                 Value* delegateIterator) {
@@ -213,23 +214,6 @@ void awaitValue(IContext* ctx, Value* gen, Value* value, int kind,
         return;
     }
 
-    Value* resolveFn = ctx->getProperty(ctor, "resolve");
-    if (detail::isErrorValue(resolveFn)) {
-        awaitAbrupt(ctx, gen, ag, resolveFn, kind, delegateIterator);
-        return;
-    }
-    Value* promise = ctx->call(resolveFn, ctor, 1, &value);
-    if (detail::isErrorValue(promise)) {
-        awaitAbrupt(ctx, gen, ag, promise, kind, delegateIterator);
-        return;
-    }
-
-    Value* thenFn = ctx->getProperty(promise, "then");
-    if (detail::isErrorValue(thenFn)) {
-        awaitAbrupt(ctx, gen, ag, thenFn, kind, delegateIterator);
-        return;
-    }
-
     Value* onFulfilled = ctx->createNativeFunction(awaitFulfilled, 1);
     Value* onRejected = ctx->createNativeFunction(awaitRejected, 1);
     if (onFulfilled == ctx->oomValue() || onRejected == ctx->oomValue()) {
@@ -247,8 +231,7 @@ void awaitValue(IContext* ctx, Value* gen, Value* value, int kind,
         ctx->captureValue(onRejected, "__delegate", delegateIterator);
     }
 
-    Value* args[2] = {onFulfilled, onRejected};
-    Value* r = ctx->call(thenFn, promise, 2, args);
+    Value* r = performAwait(ctx, value, onFulfilled, onRejected);
     if (detail::isErrorValue(r)) {
         awaitAbrupt(ctx, gen, ag, r, kind, delegateIterator);
     }
@@ -279,27 +262,6 @@ void awaitScriptValue(IContext* ctx, Value* gen, Value* value) {
     Value* ctor = ctx->promiseCtor();
     if (ag == nullptr || ctor == nullptr) return;
 
-    Value* resolveFn = ctx->getProperty(ctor, "resolve");
-    if (detail::isErrorValue(resolveFn)) {
-        ag->asyncState = AsyncGeneratorState::Completed;
-        settleReject(ctx, ag, reasonOf(resolveFn));
-        asyncGeneratorResumeNext(ctx, gen);
-        return;
-    }
-    Value* promise = ctx->call(resolveFn, ctor, 1, &value);
-    if (detail::isErrorValue(promise)) {
-        ag->asyncState = AsyncGeneratorState::Completed;
-        settleReject(ctx, ag, reasonOf(promise));
-        asyncGeneratorResumeNext(ctx, gen);
-        return;
-    }
-    Value* thenFn = ctx->getProperty(promise, "then");
-    if (detail::isErrorValue(thenFn)) {
-        ag->asyncState = AsyncGeneratorState::Completed;
-        settleReject(ctx, ag, reasonOf(thenFn));
-        asyncGeneratorResumeNext(ctx, gen);
-        return;
-    }
     Value* onFulfilled = ctx->createNativeFunction(scriptAwaitFulfilled, 1);
     Value* onRejected = ctx->createNativeFunction(scriptAwaitRejected, 1);
     if (onFulfilled == ctx->oomValue() || onRejected == ctx->oomValue()) {
@@ -311,8 +273,7 @@ void awaitScriptValue(IContext* ctx, Value* gen, Value* value) {
     ctx->captureValue(onFulfilled, "__gen", gen);
     ctx->captureValue(onRejected, "__gen", gen);
 
-    Value* args[2] = {onFulfilled, onRejected};
-    Value* r = ctx->call(thenFn, promise, 2, args);
+    Value* r = performAwait(ctx, value, onFulfilled, onRejected);
     if (detail::isErrorValue(r)) {
         ag->asyncState = AsyncGeneratorState::Completed;
         settleReject(ctx, ag, reasonOf(r));
