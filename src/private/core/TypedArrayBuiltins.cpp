@@ -1170,6 +1170,56 @@ Value* typedArraySort(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
     return self;
 }
 
+// %TypedArray%.prototype.toReversed（§23.2.3.34）：返回逆序副本。
+Value* typedArrayToReversed(IContext* ctx, Value* self, size_t /*argc*/,
+                            Value* /*argv*/[]) {
+    TypedArrayData* d = nullptr;
+    if (Value* err = requireTypedArray(ctx, self, d)) return err;
+    const size_t len = d->length;
+    Value* result = makeTypedArray(ctx, d->kind, len);
+    if (detail::isErrorValue(result)) return result;
+    PinGuard pinResult(result);
+    TypedArrayData* rd = asTypedArray(result);
+    for (size_t k = 0; k < len; ++k) {
+        Value* from = typedArrayReadElement(ctx, d, len - k - 1);
+        if (detail::isErrorValue(from)) return from;
+        PinGuard pinFrom(from);
+        if (Value* err = typedArrayWriteElement(ctx, rd, k, from)) return err;
+    }
+    return result;
+}
+
+// %TypedArray%.prototype.toSorted（§23.2.3.36）：返回排序后的副本。
+// comparefn 的校验先于读取长度；副本按同类型创建（忽略 @@species）。
+Value* typedArrayToSorted(IContext* ctx, Value* self, size_t argc,
+                          Value* argv[]) {
+    TypedArrayData* d = nullptr;
+    if (Value* err = requireTypedArray(ctx, self, d)) return err;
+    Value* comparefn = argc > 0 ? argv[0] : nullptr;
+    if (comparefn != nullptr && !isUndefined(comparefn) &&
+        !detail::isCallable(comparefn)) {
+        return detail::typeError(ctx, "comparator is not a function");
+    }
+    if (comparefn != nullptr && isUndefined(comparefn)) comparefn = nullptr;
+    const size_t len = d->length;
+    Value* result = makeTypedArray(ctx, d->kind, len);
+    if (detail::isErrorValue(result)) return result;
+    PinGuard pinResult(result);
+    TypedArrayData* rd = asTypedArray(result);
+    for (size_t k = 0; k < len; ++k) {
+        Value* from = typedArrayReadElement(ctx, d, k);
+        if (detail::isErrorValue(from)) return from;
+        PinGuard pinFrom(from);
+        if (Value* err = typedArrayWriteElement(ctx, rd, k, from)) return err;
+    }
+    Value* sortArgs[1] = {comparefn};
+    if (Value* err = typedArraySort(ctx, result, comparefn != nullptr ? 1 : 0,
+                                    sortArgs)) {
+        return err;
+    }
+    return result;
+}
+
 Value* typedArrayKeys(IContext* ctx, Value* self, size_t /*argc*/,
                       Value* /*argv*/[]) {
     TypedArrayData* d = nullptr;
@@ -1950,6 +2000,8 @@ bool registerTypedArrayBuiltins(IContext* ctx) {
         {"toLocaleString", typedArrayToLocaleString, 0, 0},
         {"reverse", typedArrayReverse, 0, 0},
         {"sort", typedArraySort, 0, 1},
+        {"toReversed", typedArrayToReversed, 0, 0},
+        {"toSorted", typedArrayToSorted, 0, 1},
         {"keys", typedArrayKeys, 0, 0},
         {"values", typedArrayValues, 0, 0},
         {"entries", typedArrayEntries, 0, 0},

@@ -322,6 +322,42 @@ TEST(TypedArrayTest, WithReturnsReplacedCopy) {
     EXPECT_TRUE(isError(oob));
 }
 
+TEST(TypedArrayTest, ToReversedAndToSortedReturnCopies) {
+    Fixture f;
+    Value* args[1] = {f.ctx->createNumber(3)};
+    Value* view = f.construct("Int32Array", 1, args);
+    ASSERT_FALSE(isError(view));
+    f.setElement(view, 0, f.ctx->createNumber(3));
+    f.setElement(view, 1, f.ctx->createNumber(1));
+    f.setElement(view, 2, f.ctx->createNumber(2));
+
+    Value* rev = f.call(view, "toReversed");
+    ASSERT_FALSE(isError(rev));
+    EXPECT_NE(rev->data(), view->data());
+    EXPECT_EQ(numOf(f.element(rev, 0)), 2.0);
+    EXPECT_EQ(numOf(f.element(rev, 1)), 1.0);
+    EXPECT_EQ(numOf(f.element(rev, 2)), 3.0);
+
+    Value* sorted = f.call(view, "toSorted");
+    ASSERT_FALSE(isError(sorted));
+    EXPECT_NE(sorted->data(), view->data());
+    EXPECT_EQ(numOf(f.element(sorted, 0)), 1.0);
+    EXPECT_EQ(numOf(f.element(sorted, 1)), 2.0);
+    EXPECT_EQ(numOf(f.element(sorted, 2)), 3.0);
+    // 原数组不被修改。
+    EXPECT_EQ(numOf(f.element(view, 0)), 3.0);
+    EXPECT_EQ(numOf(f.element(view, 2)), 2.0);
+
+    Value* cmp = f.ctx->createNativeFunction(descendingCallback, 2);
+    Value* desc = f.call1(view, "toSorted", cmp);
+    ASSERT_FALSE(isError(desc));
+    EXPECT_EQ(numOf(f.element(desc, 0)), 3.0);
+    EXPECT_EQ(numOf(f.element(desc, 2)), 1.0);
+
+    // 非可调用 comparator 抛 TypeError（Exception）。
+    EXPECT_TRUE(isError(f.call1(view, "toSorted", f.ctx->createNull())));
+}
+
 TEST(TypedArrayTest, Iterators) {
     Fixture f;
     Value* args[1] = {f.ctx->createNumber(3)};
