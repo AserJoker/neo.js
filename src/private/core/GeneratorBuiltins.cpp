@@ -209,6 +209,13 @@ bool registerGeneratorBuiltins(IContext* ctx) {
             ->type()->kind() == TypeKind::Exception) {
         return false;
     }
+    // %GeneratorPrototype%.constructor = %GeneratorFunction.prototype%
+    // （writable=false / enumerable=false / configurable=true，§27.5.1.3）。
+    if (ctx->defineProperty(genProto, "constructor", genFuncProto, false, false,
+                            true)
+            ->type()->kind() == TypeKind::Exception) {
+        return false;
+    }
 
     // —— %GeneratorFunction%（§27.3.1）——
     // 生成器函数对象的 constructor；调用/构造均走动态源码编译。

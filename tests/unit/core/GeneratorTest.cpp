@@ -248,6 +248,18 @@ TEST(GeneratorTest, PrototypeChain) {
     EXPECT_EQ((f.ctx->getPrototype(f.ctx->iteratorPrototype()))->data(), (f.ctx->objectPrototype())->data());
 }
 
+TEST(GeneratorTest, GeneratorPrototypeConstructorIsGeneratorFunctionPrototype) {
+    Fixture f;
+    Value* genProto = f.ctx->generatorPrototype();
+    Value* genFuncProto = f.ctx->generatorFunctionPrototype();
+    ASSERT_NE(genProto, nullptr);
+    ASSERT_NE(genFuncProto, nullptr);
+    // §27.5.1.3：%GeneratorPrototype%.constructor = %GeneratorFunction.prototype%
+    Value* ctor = f.prop(genProto, "constructor");
+    ASSERT_NE(ctor, nullptr);
+    EXPECT_EQ(ctor->data(), genFuncProto->data());
+}
+
 TEST(GeneratorTest, IteratorSymbolReturnsThis) {
     Fixture f;
     Value* gen = f.call(f.genFn(body3, "g"));
