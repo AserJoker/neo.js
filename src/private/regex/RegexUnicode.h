@@ -33,8 +33,31 @@ struct UnicodeProperty {
     bool valid() const { return ranges != nullptr; }
 };
 
+// v 模式的 properties of strings：每个元素是一串码点（长度 1 表示单字符）。
+struct StringSequence {
+    const std::uint32_t* codePoints = nullptr;
+    std::size_t length = 0;
+};
+
+struct StringPropertyEntry {
+    const char* name;
+    const StringSequence* sequences;
+    std::size_t count;
+};
+
+struct UnicodeStringProperty {
+    const StringSequence* sequences = nullptr;
+    std::size_t count = 0;
+
+    bool valid() const { return sequences != nullptr; }
+};
+
 // 解析 \p{name} 中的 name（不含花括号）。
 bool resolveUnicodeProperty(std::string_view name, UnicodeProperty& out);
+
+// 解析 v 模式 properties of strings 的名称（Basic_Emoji、RGI_Emoji 等）。
+bool resolveUnicodeStringProperty(std::string_view name,
+                                  UnicodeStringProperty& out);
 
 // 解析 \p{property=value}。
 bool resolveUnicodeProperty(std::string_view property,

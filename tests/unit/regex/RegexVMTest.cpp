@@ -857,3 +857,38 @@ TEST(RegexVMTest, VModeStringSetUnicodeEscapeInQ) {
     expectMatch(f.exec(escaped, "ab"), 0, 2);
     EXPECT_FALSE(f.exec(escaped, "a").matched());
 }
+
+TEST(RegexVMTest, VModePropertyOfStringsKeycapSequence) {
+    Fixture f;
+    auto keycap = f.compile("^\\p{Emoji_Keycap_Sequence}+$", "v");
+    expectMatch(f.execUtf16(keycap, u"1\uFE0F\u20E3"), 0, 3);
+    expectMatch(f.execUtf16(keycap, u"#\uFE0F\u20E3*\uFE0F\u20E3"), 0, 6);
+    EXPECT_FALSE(f.execUtf16(keycap, u"1").matched());
+    EXPECT_FALSE(f.execUtf16(keycap, u"1\uFE0F").matched());
+}
+
+TEST(RegexVMTest, VModePropertyOfStringsInClass) {
+    Fixture f;
+    auto mixed = f.compile("^[\\p{Emoji_Keycap_Sequence}_]+$", "v");
+    expectMatch(f.execUtf16(mixed, u"1\uFE0F\u20E3_"), 0, 4);
+    EXPECT_FALSE(f.execUtf16(mixed, u"7").matched());
+}
+
+TEST(RegexVMTest, VModePropertyOfStringsBasicEmoji) {
+    Fixture f;
+    auto basic = f.compile("^\\p{Basic_Emoji}$", "v");
+    // 单码点项按字符匹配，多码点项按序列匹配。
+    expectMatch(f.execUtf16(basic, u"\u231A"), 0, 1);
+    expectMatch(f.execUtf16(basic, u"\u00A9\uFE0F"), 0, 2);
+    EXPECT_FALSE(f.execUtf16(basic, u"\u00A9").matched());
+}
+
+TEST(RegexVMTest, VModePropertyOfStringsRejectsPAndUMode) {
+    Fixture f;
+    // properties of strings 不允许 \P 取反。
+    auto negated = f.compile("\\P{Emoji_Keycap_Sequence}", "v");
+    EXPECT_FALSE(negated.ok());
+    // u 模式下不是合法属性名。
+    auto unicode = f.compile("\\p{Emoji_Keycap_Sequence}", "u");
+    EXPECT_FALSE(unicode.ok());
+}

@@ -12,9 +12,12 @@ namespace neo::regex {
 namespace {
 
 #include "regex/RegexUnicodeTables.inc"
+#include "regex/RegexUnicodeStringTables.inc"
 
 constexpr std::size_t kPropertyCount =
     sizeof(kProperties) / sizeof(kProperties[0]);
+constexpr std::size_t kStringPropertyCount =
+    sizeof(kStringProperties) / sizeof(kStringProperties[0]);
 constexpr std::size_t kSimpleFoldCount =
     sizeof(kSimpleFold) / sizeof(kSimpleFold[0]);
 constexpr std::size_t kFoldOrbitCount =
@@ -74,6 +77,18 @@ std::string prefixed(std::string_view prefix, std::string_view value) {
 bool resolveUnicodeProperty(std::string_view name, UnicodeProperty& out) {
     if (isAllowedBinaryProperty(name) && lookup(name, out)) return true;
     return lookup(prefixed("gc:", name), out);
+}
+
+bool resolveUnicodeStringProperty(std::string_view name,
+                                  UnicodeStringProperty& out) {
+    for (std::size_t i = 0; i < kStringPropertyCount; ++i) {
+        if (name == kStringProperties[i].name) {
+            out.sequences = kStringProperties[i].sequences;
+            out.count = kStringProperties[i].count;
+            return true;
+        }
+    }
+    return false;
 }
 
 bool resolveUnicodeProperty(std::string_view property,

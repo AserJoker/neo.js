@@ -166,10 +166,13 @@ void RegexCompiler::compileCharacterClass(const CharacterClass& node) {
     normalize(set.ranges);
     // 取反是「字符全集」上的补集：多码点字符串不参与补集。
     if (node.negated) set.strings.clear();
+    emitClassSet(std::move(set), node.negated);
+}
 
+void RegexCompiler::emitClassSet(ClassSet set, bool negated) {
     auto emitCharClass = [&]() {
         CharClassTable table;
-        table.negated = node.negated;
+        table.negated = negated;
         table.ranges = std::move(set.ranges);
         program_.classes.push_back(std::move(table));
         emit(OpCode::CharClass,
@@ -199,6 +202,20 @@ void RegexCompiler::compileCharacterClass(const CharacterClass& node) {
     emitCharClass();
     const std::uint32_t end = here();
     for (std::uint32_t jump : jumps) patchA(jump, end);
+}
+
+void RegexCompiler::appendStringProperty(ClassSet& out,
+                                         const UnicodeStringProperty& property) {
+    for (std::size_t i = 0; i < property.count; ++i) {
+        const StringSequence& sequence = property.sequences[i];
+        if (sequence.length == 1) {
+            out.ranges.push_back(
+                CharRange{sequence.codePoints[0], sequence.codePoints[0]});
+        } else if (sequence.length > 1) {
+            out.strings.emplace_back(sequence.codePoints,
+                                     sequence.codePoints + sequence.length);
+        }
+    }
 }
 
 void RegexCompiler::collectClassSet(const CharacterClass& node,
@@ -264,22 +281,29 @@ void RegexCompiler::collectClassSet(const CharacterClass& node,
             }
             case ClassItem::Kind::Property: {
                 UnicodeProperty property;
-                if (!resolveProperty(item.property, property)) {
+                if (resolveProperty(item.property, property)) {
+                    std::vector<CharRange> ranges;
+                    ranges.reserve(property.count);
+                    for (std::size_t i = 0; i < property.count; ++i) {
+                        ranges.push_back(CharRange{property.ranges[i].from,
+                                                   property.ranges[i].to});
+                    }
+                    if (item.negated) {
+                        appendComplement(out.ranges, std::move(ranges));
+                    } else {
+                        out.ranges.insert(out.ranges.end(), ranges.begin(),
+                                          ranges.end());
+                    }
+                    break;
+                }
+                // properties of strings 只在 v 模式可用，且不允许 \P 取反。
+                UnicodeStringProperty strings;
+                if (!program_.flags.unicodeSets || item.negated ||
+                    !resolveUnicodeStringProperty(item.property, strings)) {
                     error(item.offset, "Invalid property name");
                     return;
                 }
-                std::vector<CharRange> ranges;
-                ranges.reserve(property.count);
-                for (std::size_t i = 0; i < property.count; ++i) {
-                    ranges.push_back(CharRange{property.ranges[i].from,
-                                               property.ranges[i].to});
-                }
-                if (item.negated) {
-                    appendComplement(out.ranges, std::move(ranges));
-                } else {
-                    out.ranges.insert(out.ranges.end(), ranges.begin(),
-                                      ranges.end());
-                }
+                appendStringProperty(out, strings);
                 break;
             }
             case ClassItem::Kind::Nested: {
@@ -555,28 +579,35 @@ void RegexCompiler::emitLegacyOctal(const std::string& digits) {
 }
 
 void RegexCompiler::compilePropertyEscape(const PropertyEscape& node) {
+    ClassSet set;
     UnicodeProperty property;
-    if (!resolveProperty(node.property, property)) {
-        error(node, "Invalid property name");
+    if (resolveProperty(node.property, property)) {
+        set.ranges.reserve(property.count);
+        for (std::size_t i = 0; i < property.count; ++i) {
+            set.ranges.push_back(
+                CharRange{property.ranges[i].from, property.ranges[i].to});
+        }
+        // \P{..} 是集合级补集（而非 CharacterClass 的 invert 标志）：
+        // 先求补再匹配，忽略大小写时折叠变体仍落在补集内。
+        if (node.negated) {
+            std::vector<CharRange> ranges = std::move(set.ranges);
+            appendComplement(set.ranges, std::move(ranges));
+        }
+        normalize(set.ranges);
+        emitClassSet(std::move(set), false);
         return;
     }
 
-    CharClassTable table;
-    std::vector<CharRange> ranges;
-    ranges.reserve(property.count);
-    for (std::size_t i = 0; i < property.count; ++i) {
-        ranges.push_back(
-            CharRange{property.ranges[i].from, property.ranges[i].to});
+    // properties of strings 只在 v 模式可用，且不允许 \P 取反。
+    UnicodeStringProperty strings;
+    if (!program_.flags.unicodeSets || node.negated ||
+        !resolveUnicodeStringProperty(node.property, strings)) {
+        error(node, "Invalid property name");
+        return;
     }
-    if (node.negated) {
-        // \P{..} 是集合级补集（而非 CharacterClass 的 invert 标志）。
-        appendComplement(table.ranges, std::move(ranges));
-    } else {
-        table.ranges = std::move(ranges);
-    }
-    program_.classes.push_back(std::move(table));
-    emit(OpCode::CharClass,
-         static_cast<std::uint32_t>(program_.classes.size() - 1));
+    appendStringProperty(set, strings);
+    normalize(set.ranges);
+    emitClassSet(std::move(set), false);
 }
 
 void RegexCompiler::appendProperty(CharClassTable& table,

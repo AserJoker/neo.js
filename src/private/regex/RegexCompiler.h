@@ -61,6 +61,11 @@ private:
         std::vector<std::vector<std::uint32_t>> strings;
     };
     void collectClassSet(const CharacterClass& node, ClassSet& out);
+    // 把求值后的字符类发射为「字符串字面量序列 + 字符类」交替。
+    void emitClassSet(ClassSet set, bool negated);
+    // properties of strings：单码点项折入 ranges，多码点项保留为 strings。
+    static void appendStringProperty(ClassSet& out,
+                                     const UnicodeStringProperty& property);
     static std::vector<CharRange> intersectRanges(
         std::vector<CharRange> left, std::vector<CharRange> right);
     static std::vector<CharRange> subtractRanges(
