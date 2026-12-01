@@ -285,6 +285,26 @@ TEST(ObjectBuiltinsTest, ObjectProtoToString) {
               "[object Function]");
 }
 
+// 可调用对象的内建 tag 一律是 "Function"；GeneratorFunction 等由原型链上的
+// @@toStringTag 提供，删除后回退为 "Function"（含 Proxy 转发）。
+TEST(ObjectBuiltinsTest, ObjectProtoToStringCallableTagFromPrototype) {
+    auto alloc = createMallocAllocator();
+    NullSink sink;
+    Console console(&sink);
+    auto ctx = createContext(alloc.get(), &console);
+
+    Value* result = ctx->evalSource(
+        ctx->createString(
+            "var gp = new Proxy(function* () {}, {});\n"
+            "var before = Object.prototype.toString.call(gp);\n"
+            "delete gp.constructor.prototype[Symbol.toStringTag];\n"
+            "before + '|' + Object.prototype.toString.call(gp);"),
+        nullptr, false);
+    ASSERT_NE(result, nullptr);
+    ASSERT_EQ(result->type()->kind(), TypeKind::String);
+    EXPECT_EQ(strOf(result), "[object GeneratorFunction]|[object Function]");
+}
+
 TEST(ObjectBuiltinsTest, ObjectProtoValueOfReturnsSelf) {
     auto alloc = createMallocAllocator();
     NullSink sink;
