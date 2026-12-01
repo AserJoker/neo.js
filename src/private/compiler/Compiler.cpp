@@ -6,6 +6,7 @@
 #include "compiler/Compiler.h"
 
 #include "core/OperatorKind.h"
+#include "core/SourceText.h"
 #include "regex/RegexEngine.h"
 #include "sema/FunctionInfo.h"
 #include "sema/ResolvePass.h"
@@ -107,6 +108,20 @@ void collectPatternNames(const frontend::Node& pattern,
     }
 }
 
+// 函数源码切片范围：括号化会改写 Node::range_，函数自身范围另存于
+// sourceRange（FunctionExpression/ArrowFunctionExpression）。
+frontend::SourceRange functionSourceRange(const frontend::Node& node) {
+    if (node.kind() == frontend::NodeKind::FunctionExpression) {
+        return static_cast<const frontend::FunctionExpression&>(node)
+            .sourceRange;
+    }
+    if (node.kind() == frontend::NodeKind::ArrowFunctionExpression) {
+        return static_cast<const frontend::ArrowFunctionExpression&>(node)
+            .sourceRange;
+    }
+    return node.range();
+}
+
 std::string exportNameOf(const Node* node) {
     if (node == nullptr) return {};
     if (node->kind() == NodeKind::Identifier) {
@@ -127,6 +142,10 @@ Compiler::Compiler(const frontend::Program& program,
 CompileResult Compiler::compile() {
     // 动态 import 的相对说明符以本 Code 所属模块 id 为基准。
     code_->moduleId = options_.filename;
+    // 源码文本由 Code 持有（引用计数），函数的 SourceSlice 指向它。
+    if (!program_.source.empty()) {
+        code_->sourceText = neo::core::createSourceText(program_.source);
+    }
     // 前置条件被破坏时不在错误 AST 上继续生成字节码。
     if (!sema_.ok()) {
         errors_.push_back({program_.range(), "compiler: sema reported errors"});
@@ -5081,7 +5100,14 @@ void Compiler::compileFunctionObject(const Node& node,
     } else if (!arrow) {
         flags |= vm::kFunctionConstructible | vm::kFunctionHasPrototype;
     }
-    code_->pushFunction(entryPc, paramCount, flags);
+    const frontend::SourceRange fnRange = functionSourceRange(node);
+    const uint32_t sourceOffset =
+        static_cast<uint32_t>(fnRange.start.offset);
+    const uint32_t sourceLength = static_cast<uint32_t>(
+        fnRange.end.offset > fnRange.start.offset
+            ? fnRange.end.offset - fnRange.start.offset
+            : 0);
+    code_->pushFunction(entryPc, paramCount, flags, sourceOffset, sourceLength);
     if (lengthCount != paramCount) code_->setFunctionLength(lengthCount);
     // 非严格普通函数带自有 caller/arguments（Annex B.3.5）；严格函数、方法、
     // 生成器/async、箭头不创建（§10.2.1.2）。

@@ -191,12 +191,16 @@ using NodeList = std::vector<NodePtr>;
 enum class SourceType : uint8_t { Script, Module, Eval };
 
 struct Program final : Node {
-    Program(SourceRange range, NodeList body, SourceType sourceType)
+    Program(SourceRange range, NodeList body, SourceType sourceType,
+            std::string source = {})
         : Node(NodeKind::Program, range),
           body(std::move(body)),
-          sourceType(sourceType) {}
+          sourceType(sourceType),
+          source(std::move(source)) {}
     NodeList body;
     SourceType sourceType;
+    // 完整源码文本（Function.prototype.toString 的切片来源）。
+    std::string source;
 };
 
 // ---------------------------------------------------------------------------
@@ -723,11 +727,14 @@ struct FunctionExpression final : Node {
     FunctionExpression(SourceRange range, NodePtr id, NodeList params,
                        NodePtr body, bool async, bool generator)
         : Node(NodeKind::FunctionExpression, range),
+          sourceRange(range),
           id(std::move(id)),
           params(std::move(params)),
           body(std::move(body)),
           async(async),
           generator(generator) {}
+    // 函数自身源码范围：括号化会改写 range_，但 toString 只取函数本身。
+    SourceRange sourceRange;
     NodePtr id;
     NodeList params;
     NodePtr body;  // BlockStatement
@@ -1036,10 +1043,13 @@ struct ArrowFunctionExpression final : Node {
     ArrowFunctionExpression(SourceRange range, NodeList params, NodePtr body,
                             bool async, bool expression)
         : Node(NodeKind::ArrowFunctionExpression, range),
+          sourceRange(range),
           params(std::move(params)),
           body(std::move(body)),
           async(async),
           expression(expression) {}
+    // 函数自身源码范围：括号化会改写 range_，但 toString 只取函数本身。
+    SourceRange sourceRange;
     NodeList params;
     NodePtr body;
     bool async;

@@ -267,7 +267,7 @@ enum class OpCode : uint16_t {
     CommitIterationEnv,
 
     // 函数定义
-    PushFunction,   // u32 entryPc, u32 paramCount, u32 flags
+    PushFunction,   // u32 entryPc, u32 paramCount, u32 flags, u32 srcOff, u32 srcLen
     // set_param_names u32 count, count × u32 nameIndex：[fn] → [fn]。
     // 记录形参名，供 mapped arguments 建立索引→绑定映射。
     SetParamNames,

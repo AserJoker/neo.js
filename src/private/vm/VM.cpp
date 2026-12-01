@@ -2665,19 +2665,26 @@ Value* VM::opCommitIterationEnv() {
 
 Value* VM::opPushFunction() {
     const std::vector<uint8_t>& bytes = code_->bytecode;
-    if (bytes.size() - pc_ < 12) {
+    if (bytes.size() - pc_ < 20) {
         return badBytecode("push_function: truncated operand");
     }
     uint32_t entryPc = readU32(bytes.data() + pc_);
     uint32_t paramCount = readU32(bytes.data() + pc_ + 4);
     uint32_t flags = readU32(bytes.data() + pc_ + 8);
-    pc_ += 12;
+    uint32_t sourceOffset = readU32(bytes.data() + pc_ + 12);
+    uint32_t sourceLength = readU32(bytes.data() + pc_ + 16);
+    pc_ += 20;
 
     Value* fn = ctx_->createScriptFunction(
         code_, entryPc, paramCount, (flags & kFunctionHasRest) != 0,
         (flags & kFunctionConstructible) != 0,
         (flags & kFunctionHasPrototype) != 0);
     if (fn == ctx_->oomValue()) return fn;
+    if (code_->sourceText != nullptr && sourceLength != 0) {
+        ctx_->setFunctionSource(
+            fn, neo::core::SourceSlice{code_->sourceText, sourceOffset,
+                                       sourceLength});
+    }
     ctx_->setFunctionArguments(fn, (flags & kFunctionHasArguments) != 0,
                                (flags & kFunctionArgumentsMapped) != 0);
     if ((flags & kFunctionInFieldInitializer) != 0) {

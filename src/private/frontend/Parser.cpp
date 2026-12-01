@@ -296,6 +296,7 @@ bool unaryOperator(TokenKind kind, UnaryOperator& op) {
 
 Parser::Parser(std::string_view source, ParserOptions options)
     : lexer_(source, options.sourceType == SourceType::Script),
+      source_(source),
       options_(options) {
     // 程序起始位置是表达式起始位置，`/` 应优先按正则扫描。
     advance(LexicalGoal::RegExp);
@@ -335,7 +336,8 @@ ParseResult Parser::parseProgram() {
 
     ParseResult result;
     result.program = std::make_unique<Program>(
-        SourceRange{start, previousEnd_}, std::move(body), sourceType);
+        SourceRange{start, previousEnd_}, std::move(body), sourceType,
+        std::string(source_));
     result.errors = std::move(errors_);
     return result;
 }
@@ -888,7 +890,7 @@ NodePtr Parser::parseClassKey(bool& computed, bool& identifierKey) {
 }
 
 NodePtr Parser::parseClassElement() {
-    const SourceLocation start = current_.start;
+    SourceLocation start = current_.start;
 
     bool isStatic = false;
     if (at(TokenKind::Identifier) && current_.text == "static" &&
@@ -903,6 +905,9 @@ NodePtr Parser::parseClassElement() {
             isPropertyNameStart(next.kind)) {
             isStatic = true;
             advance();  // 'static'
+            // 方法源码切片不含 `static` 前缀（§20.2.3.3 取方法定义本身）；
+            // 后续 get/set/async/* 属于定义的一部分，起点落在其 token 上。
+            start = current_.start;
         }
     }
 

@@ -15,6 +15,7 @@
 #define NEO_VM_CODE_H
 
 #include "core/CallStack.h"
+#include "core/SourceText.h"
 #include "vm/OpCode.h"
 
 #include <cstdint>
@@ -78,6 +79,8 @@ private:
 };
 
 struct Code {
+    ~Code() { neo::core::releaseSourceText(sourceText); }
+
     // 扁平字节码：[opcode:u16][operand...]，操作数小端。
     std::vector<uint8_t> bytecode;
     std::vector<double> numbers;       // 数值常量表
@@ -90,6 +93,8 @@ struct Code {
     SourceMap sourceMap;
     // 本 Code 所属模块 id（动态 import 相对说明符的基准）；script 为文件名。
     std::string moduleId;
+    // 源码文本（引用计数持有）；push_function 的切片指向它。
+    neo::core::SourceText* sourceText = nullptr;
     // 脚本程序（compileProgram）：VM 入口为其建立临时执行作用域，
     // strict 决定该作用域是否标注 "strict"（脚本默认 sloppy）。
     bool isScriptProgram = false;
@@ -612,11 +617,15 @@ struct Code {
     // —— 函数定义 ——
     uint32_t pushFunction(uint32_t entryPc, uint32_t paramCount,
                           uint32_t flags = kFunctionConstructible |
-                                           kFunctionHasPrototype) {
+                                           kFunctionHasPrototype,
+                          uint32_t sourceOffset = 0,
+                          uint32_t sourceLength = 0) {
         uint32_t pc = emitOp(OpCode::PushFunction);
         emitU32(entryPc);
         emitU32(paramCount);
         emitU32(flags);
+        emitU32(sourceOffset);
+        emitU32(sourceLength);
         return pc;
     }
     uint32_t setParamNames(const std::vector<std::string>& names) {

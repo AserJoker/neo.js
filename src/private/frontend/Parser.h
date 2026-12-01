@@ -212,6 +212,7 @@ private:
     NodePtr convertToAssignmentPattern(NodePtr node);
 
     Lexer lexer_;
+    std::string_view source_;
     ParserOptions options_;
     Token current_;
     LexerState currentStart_;

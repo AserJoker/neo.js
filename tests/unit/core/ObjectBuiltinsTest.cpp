@@ -305,6 +305,32 @@ TEST(ObjectBuiltinsTest, ObjectProtoToStringCallableTagFromPrototype) {
     EXPECT_EQ(strOf(result), "[object GeneratorFunction]|[object Function]");
 }
 
+// Function.prototype.toString 返回函数定义源码切片：括号化不进入切片，
+// 方法含计算键但 class 静态方法不含 `static` 前缀（§20.2.3.3）。
+TEST(ObjectBuiltinsTest, FunctionProtoToStringUsesSourceSlice) {
+    auto alloc = createMallocAllocator();
+    NullSink sink;
+    Console console(&sink);
+    auto ctx = createContext(alloc.get(), &console);
+
+    Value* result = ctx->evalSource(
+        ctx->createString(
+            "function f(a) { return a; }\n"
+            "var g = (function h() { return 1; });\n"
+            "var o = { [\"m\"](x) { return x; } };\n"
+            "class C { static s() { return 2; } }\n"
+            "f.toString() + '|' + g.toString() + '|' + o.m.toString() + '|' +"
+            " C.s.toString();"),
+        nullptr, false);
+    ASSERT_NE(result, nullptr);
+    ASSERT_EQ(result->type()->kind(), TypeKind::String);
+    EXPECT_EQ(strOf(result),
+              "function f(a) { return a; }|"
+              "function h() { return 1; }|"
+              "[\"m\"](x) { return x; }|"
+              "s() { return 2; }");
+}
+
 TEST(ObjectBuiltinsTest, ObjectProtoValueOfReturnsSelf) {
     auto alloc = createMallocAllocator();
     NullSink sink;
