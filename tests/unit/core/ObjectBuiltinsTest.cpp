@@ -2086,6 +2086,31 @@ TEST(ObjectBuiltinsTest, SealAndFreezeArray) {
     EXPECT_FALSE(boolOf(ctx->getProperty(lenDesc, "writable")));
 }
 
+TEST(ObjectBuiltinsTest, SealTypedArraySucceedsWithoutOwnLength) {
+    auto alloc = createMallocAllocator();
+    NullSink sink;
+    Console console(&sink);
+    auto ctx = createContext(alloc.get(), &console);
+
+    Value* buffer = ctx->createArrayBuffer(4);
+    Value* ta = ctx->createTypedArray(buffer, 0, 4, neo::core::TypedArrayKind::Uint8);
+    Value* args[1] = {ta};
+
+    // TypedArray 的 "length" 是原型访问器而非自有属性（§23.2.3.18），
+    // 因此 seal 只遍历整数索引，不应因虚拟 length 无法 define 而失败。
+    Value* descArgs[2] = {ta, ctx->createString("length")};
+    Value* lenDesc = callObjectStatic(ctx.get(), "getOwnPropertyDescriptor", 2, descArgs);
+    EXPECT_EQ(lenDesc->type()->kind(), TypeKind::Undefined);
+    EXPECT_DOUBLE_EQ(numOf(ctx->getProperty(ta, "length")), 4.0);
+
+    EXPECT_EQ(callObjectStatic(ctx.get(), "seal", 1, args), ta);
+    EXPECT_TRUE(boolOf(callObjectStatic(ctx.get(), "isSealed", 1, args)));
+    // 元素恒可写，故 seal 后仍非 frozen。
+    EXPECT_FALSE(boolOf(callObjectStatic(ctx.get(), "isFrozen", 1, args)));
+    ctx->setProperty(ta, "0", ctx->createNumber(7));
+    EXPECT_DOUBLE_EQ(numOf(ctx->getProperty(ta, "0")), 7.0);
+}
+
 TEST(ObjectBuiltinsTest, SealAndFreezeProxyForwardToTarget) {
     auto alloc = createMallocAllocator();
     NullSink sink;

@@ -258,7 +258,10 @@ Value* typedArrayWriteElement(IContext* ctx, TypedArrayData* d, size_t index,
 
 // —— TypedArrayType 索引元素 ——
 
-bool TypedArrayType::hasIndexedLength(Value* /*self*/) const { return true; }
+// TypedArray 实例没有自有 "length"：它是 %TypedArray%.prototype 上的访问器
+// （ES2024 §23.2.3.18）。索引长度只用于遍历元素，不作为自有属性输出，
+// 否则 Object.seal/freeze 会遍历到一个无法 define 的虚拟键。
+bool TypedArrayType::hasIndexedLength(Value* /*self*/) const { return false; }
 
 uint32_t TypedArrayType::indexedLength(Value* self) const {
     TypedArrayData* d = asTypedArray(self);
