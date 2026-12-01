@@ -176,6 +176,31 @@ TEST(AsyncCompilerTest, FinallyValueThunkIsNonConstructible) {
     EXPECT_EQ(string(result), "true:true:true");
 }
 
+// yield 的 Promise 拒绝时：拒绝 next() 返回的 promise 并关闭生成器，
+// 后续 next() 解析为 {done:true, value:undefined}（§27.6.3.8）。
+TEST(AsyncCompilerTest, AsyncGeneratorYieldRejectionRejectsNext) {
+    Fixture f;
+    runScript(f,
+              "var error = new Error('boom');\n"
+              "async function* g() { yield Promise.reject(error); }\n"
+              "var it = g();\n"
+              "var outcome = 'pending';\n"
+              "it.next().then(function() { outcome = 'resolved'; },\n"
+              "  function(e) { outcome = (e === error) ? 'rejected' : 'wrong'; }\n"
+              ").then(function() { return it.next(); }\n"
+              ").then(function(r) {\n"
+              "  outcome += ':' + r.done + ':' + (r.value === undefined);\n"
+              "});",
+              "it");
+    while (f.ctx->hasRunnableTask()) {
+        Value* taskResult = f.ctx->runOneTask();
+        EXPECT_FALSE(isErrorValue(taskResult));
+    }
+    Value* outcome = runScript(f, "var r = outcome;", "r");
+    ASSERT_NE(outcome, nullptr);
+    EXPECT_EQ(string(outcome), "rejected:true:true");
+}
+
 TEST(AsyncCompilerTest, AsyncArrowReturnsPromise) {
     Fixture f;
     Value* promise = runScript(f,

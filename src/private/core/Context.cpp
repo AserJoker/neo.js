@@ -2194,6 +2194,10 @@ void Context::setFunctionAsyncGenerator(Value* fn, bool asyncGenerator) {
     // 异步生成器同时是生成器函数，且不可构造（ES2024 §27.6）
     d->generator = true;
     d->constructible = false;
+    // 函数体由 VM 协程执行：await 拒绝以 Exception 作 sentValue 恢复时，
+    // resumeScriptCoroutine 需将其转为 throw completion 注入（否则会被当作
+    // yield 表达式的正常值）。
+    d->asyncScript = true;
     // 异步生成器函数对象的 [[Prototype]] 是
     // %AsyncGeneratorFunction.prototype%（覆盖 setFunctionGenerator 设置的值）。
     if (asyncGeneratorFunctionPrototype_ != nullptr) {
