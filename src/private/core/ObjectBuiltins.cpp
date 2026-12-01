@@ -1064,6 +1064,10 @@ bool defineStatic(IContext* ctx, Value* ctor, const char* name, NativeFn fn,
 
 }  // namespace
 
+Value* objectPrototypeToString(IContext* ctx, Value* self) {
+    return objectProtoToString(ctx, self, 0, nullptr);
+}
+
 bool registerObjectFunctionBuiltins(IContext* ctx) {
     // —— 1. Object.prototype（裸对象，原型 null）——
     // 此时 objectPrototype_ 尚未赋值，createObject 不会自动挂链

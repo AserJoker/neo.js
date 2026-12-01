@@ -18,6 +18,7 @@
 #include "core/ArrayBuiltins.h"
 
 #include "core/AsyncNative.h"
+#include "core/ObjectBuiltins.h"
 #include "core/IContext.h"
 #include "core/IType.h"
 #include "core/InterruptKind.h"
@@ -381,9 +382,9 @@ Value* arrayToStringFn(IContext* ctx, Value* self, size_t /*argc*/, Value* /*arg
     Value* join = ctx->getProperty(obj, "join");
     if (detail::isErrorValue(join)) return join;
     if (detail::isCallable(join)) return ctx->call(join, obj, 0, nullptr);
-    Value* objectToString = ctx->getProperty(ctx->objectPrototype(), "toString");
-    if (detail::isErrorValue(objectToString)) return objectToString;
-    return ctx->call(objectToString, obj, 0, nullptr);
+    // join 不可调用：直接调用 %Object.prototype.toString% 内在函数，
+    // 而非读原型属性（用户可能已删除/改写它，§23.1.3.36 步骤 3）。
+    return objectPrototypeToString(ctx, obj);
 }
 
 // slice(start, end)：浅拷贝区间到新数组（保留空洞，ES2024 §23.1.3.25）
@@ -1403,7 +1404,8 @@ Value* arrayFlat(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
     uint32_t len = 0;
     if (Value* err = lengthOfArrayLike(ctx, obj, len)) return err;
     double depth = 1.0;
-    if (argc > 0) {
+    // 规范：仅当 depth 不是 undefined 时才转换（§23.1.3.11 步骤 3）。
+    if (argc > 0 && argv[0]->type()->kind() != TypeKind::Undefined) {
         Value* err = nullptr;
         depth = toIntegerOrInfinity(ctx, argv[0], err);
         if (err != nullptr) return err;
@@ -2018,6 +2020,12 @@ bool registerArrayBuiltins(IContext* ctx) {
     Value* arrayFn = ctx->createNativeFunction(arrayCtor, 0);
     if (arrayFn == ctx->oomValue()) return false;
     ctx->setFunctionName(arrayFn, "Array");
+    // Array 构造函数的 length 是 1（§23.1.2.4）。createNativeFunction 的
+    // minArgc 同时充当 length 且 Array() 允许零参，故此处单独重定义 length。
+    if (ctx->defineProperty(arrayFn, "length", ctx->createNumber(1), false, false, true)
+            ->type()->kind() == TypeKind::Exception) {
+        return false;
+    }
     // Array.prototype 属性指向 arrayProto（不可写/不可枚举/不可配置，ES2024 §23.1.2.5）
     if (ctx->defineProperty(arrayFn, "prototype", arrayProto, false, false, false)
             ->type()->kind() == TypeKind::Exception) {

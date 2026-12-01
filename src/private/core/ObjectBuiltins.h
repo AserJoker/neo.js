@@ -20,10 +20,16 @@
 namespace neo::core {
 
 class IContext;
+class Value;
 
 // 建立内建原型并注册 Object / Function 构造函数到 global。
 // Context 构造末尾调用一次。OOM 或注册失败返回 false（调用方 abort）。
 bool registerObjectFunctionBuiltins(IContext* ctx);
+
+// %Object.prototype.toString% 内在函数本体（ES2024 §20.1.3.6）。
+// 供其他内建按规范直接调用内在算法，不受用户删除/改写原型属性影响
+// （如 Array.prototype.toString 在 join 不可调用时的回退）。
+Value* objectPrototypeToString(IContext* ctx, Value* self);
 
 }  // namespace neo::core
 

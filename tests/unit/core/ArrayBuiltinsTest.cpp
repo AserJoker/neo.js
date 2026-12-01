@@ -353,6 +353,54 @@ TEST(ArrayBuiltinsTest, PrototypeToStringJoins) {
     EXPECT_EQ(strOf(callMethod(ctx.get(), arr, "toString", 0, nullptr)), "a,b");
 }
 
+TEST(ArrayBuiltinsTest, ConstructorLengthIsOne) {
+    auto alloc = createMallocAllocator();
+    NullSink sink;
+    Console console(&sink);
+    auto ctx = createContext(alloc.get(), &console);
+
+    Value* arrayFn = globalOf(ctx.get(), "Array");
+    ASSERT_NE(arrayFn, nullptr);
+    EXPECT_DOUBLE_EQ(numOf(ctx->getProperty(arrayFn, "length")), 1.0);
+}
+
+TEST(ArrayBuiltinsTest, PrototypeToStringUsesIntrinsicWhenJoinNonCallable) {
+    auto alloc = createMallocAllocator();
+    NullSink sink;
+    Console console(&sink);
+    auto ctx = createContext(alloc.get(), &console);
+
+    // 删除 Object.prototype.toString 后，join 不可调用仍应回退到内在算法。
+    Value* del = ctx->deleteProperty(ctx->objectPrototype(), "toString");
+    ASSERT_EQ(del->type()->kind(), TypeKind::Boolean);
+    ASSERT_TRUE(static_cast<neo::core::BooleanData*>(del->data())->value);
+
+    Value* obj = ctx->createObject();
+    ctx->defineProperty(obj, "join", ctx->createNull(), true, true, true);
+    Value* fn = ctx->getProperty(ctx->arrayPrototype(), "toString");
+    Value* r = ctx->call(fn, obj, 0, nullptr);
+    ASSERT_EQ(r->type()->kind(), TypeKind::String);
+    EXPECT_EQ(strOf(r), "[object Object]");
+}
+
+TEST(ArrayBuiltinsTest, FlatUndefinedUsesDefaultDepth) {
+    auto alloc = createMallocAllocator();
+    NullSink sink;
+    Console console(&sink);
+    auto ctx = createContext(alloc.get(), &console);
+
+    Value* inner = makeNumberArray(ctx.get(), {2.0});
+    Value* arr = ctx->createArray();
+    static_cast<ArrayData*>(arr->data())->setElement(0, ctx->createNumber(1));
+    static_cast<ArrayData*>(arr->data())->setElement(1, inner);
+    Value* args[1] = {ctx->createUndefined()};
+    Value* flat = callMethod(ctx.get(), arr, "flat", 1, args);
+    ASSERT_EQ(flat->type()->kind(), TypeKind::Array);
+    EXPECT_DOUBLE_EQ(numOf(ctx->getProperty(flat, "length")), 2.0);
+    EXPECT_DOUBLE_EQ(numOf(ctx->getProperty(flat, "0")), 1.0);
+    EXPECT_DOUBLE_EQ(numOf(ctx->getProperty(flat, "1")), 2.0);
+}
+
 // ===== slice =====
 
 TEST(ArrayBuiltinsTest, SliceWithNoArgsCopiesAll) {
