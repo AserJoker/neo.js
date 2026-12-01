@@ -959,6 +959,45 @@ Value* typedArrayAt(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
     return typedArrayReadElement(ctx, d, static_cast<size_t>(k));
 }
 
+// %TypedArray%.prototype.with（§23.2.3.35）：返回替换指定索引后的新副本。
+// 求值顺序：index 转换 → value 转换 → 越界检查 → 创建同类型副本 → 拷贝。
+Value* typedArrayWith(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
+    TypedArrayData* d = nullptr;
+    if (Value* err = requireTypedArray(ctx, self, d)) return err;
+    const size_t len = d->length;
+    // 步骤 4：先转换 index（早于 value 转换与越界检查）。
+    double relativeIndex = 0.0;
+    if (argc > 0) {
+        if (Value* err = toIntegerOrInfinity(ctx, argv[0], relativeIndex)) return err;
+    }
+    const double actualIndex =
+        relativeIndex >= 0.0 ? relativeIndex
+                             : static_cast<double>(len) + relativeIndex;
+    // 步骤 6-7：value 的 ToNumber/ToBigInt 先于越界检查（§23.2.3.35）。
+    Value* numericValue = typedArrayConvertElement(
+        ctx, d->kind, argc > 1 ? argv[1] : ctx->createUndefined());
+    if (detail::isErrorValue(numericValue)) return numericValue;
+    PinGuard pinValue(numericValue);
+    // 步骤 8：越界抛 RangeError。
+    if (actualIndex < 0.0 || actualIndex >= static_cast<double>(len)) {
+        return detail::rangeError(ctx, "Invalid typed array index");
+    }
+    // 步骤 9：TypedArrayCreateSameType——忽略 @@species 与 constructor。
+    Value* result = makeTypedArray(ctx, d->kind, len);
+    if (detail::isErrorValue(result)) return result;
+    PinGuard pinResult(result);
+    TypedArrayData* rd = asTypedArray(result);
+    const size_t target = static_cast<size_t>(actualIndex);
+    for (size_t k = 0; k < len; ++k) {
+        Value* from =
+            (k == target) ? numericValue : typedArrayReadElement(ctx, d, k);
+        if (detail::isErrorValue(from)) return from;
+        PinGuard pinFrom(from);
+        if (Value* err = typedArrayWriteElement(ctx, rd, k, from)) return err;
+    }
+    return result;
+}
+
 // %TypedArray%.prototype.copyWithin（§23.2.3.5）。
 Value* typedArrayCopyWithin(IContext* ctx, Value* self, size_t argc,
                             Value* argv[]) {
@@ -1905,6 +1944,7 @@ bool registerTypedArrayBuiltins(IContext* ctx) {
         {"findLast", typedArrayFindLast, 1, 1},
         {"findLastIndex", typedArrayFindLastIndex, 1, 1},
         {"at", typedArrayAt, 0, 1},
+        {"with", typedArrayWith, 0, 2},
         {"copyWithin", typedArrayCopyWithin, 0, 2},
         {"join", typedArrayJoin, 0, 1},
         {"toLocaleString", typedArrayToLocaleString, 0, 0},

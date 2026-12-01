@@ -294,6 +294,34 @@ TEST(TypedArrayTest, FillReverseSortJoin) {
     EXPECT_EQ(strOf(f.call(view, "toString")), "1,2,3,4");
 }
 
+TEST(TypedArrayTest, WithReturnsReplacedCopy) {
+    Fixture f;
+    Value* args[1] = {f.ctx->createNumber(3)};
+    Value* view = f.construct("Int32Array", 1, args);
+    ASSERT_FALSE(isError(view));
+    f.setElement(view, 0, f.ctx->createNumber(3));
+    f.setElement(view, 1, f.ctx->createNumber(1));
+    f.setElement(view, 2, f.ctx->createNumber(2));
+
+    Value* copy = f.call2(view, "with", f.ctx->createNumber(0), f.ctx->createNumber(0));
+    ASSERT_FALSE(isError(copy));
+    EXPECT_NE(copy->data(), view->data());
+    EXPECT_EQ(numOf(f.element(copy, 0)), 0.0);
+    EXPECT_EQ(numOf(f.element(copy, 1)), 1.0);
+    EXPECT_EQ(numOf(f.element(copy, 2)), 2.0);
+    // 原数组不被修改。
+    EXPECT_EQ(numOf(f.element(view, 0)), 3.0);
+
+    // 负索引从末尾计。
+    Value* neg = f.call2(view, "with", f.ctx->createNumber(-1), f.ctx->createNumber(9));
+    ASSERT_FALSE(isError(neg));
+    EXPECT_EQ(numOf(f.element(neg, 2)), 9.0);
+
+    // 越界索引抛 RangeError（Exception）。
+    Value* oob = f.call2(view, "with", f.ctx->createNumber(3), f.ctx->createNumber(0));
+    EXPECT_TRUE(isError(oob));
+}
+
 TEST(TypedArrayTest, Iterators) {
     Fixture f;
     Value* args[1] = {f.ctx->createNumber(3)};
