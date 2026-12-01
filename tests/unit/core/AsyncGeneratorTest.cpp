@@ -14,6 +14,7 @@
 
 #include "core/IContext.h"
 #include "core/IGCEngine.h"
+#include "core/PromiseBuiltins.h"
 #include "core/IType.h"
 #include "core/InterruptKind.h"
 #include "core/Value.h"
@@ -298,6 +299,21 @@ TEST(AsyncGeneratorTest, ReturnBeforeStartCompletesWithoutRunning) {
     EXPECT_DOUBLE_EQ(num(f.prop(r, "value")), 42.0);
     EXPECT_TRUE(flag(f.prop(r, "done")));
     EXPECT_EQ(asAsyncGenerator(gen)->execScope, nullptr);
+}
+
+TEST(AsyncGeneratorTest, ReturnBeforeStartAwaitsPromiseValue) {
+    Fixture f;
+    Value* gen = f.make(body3);
+    Value* ret = f.prop(gen, "return");
+    // return 值先经 PromiseResolve 展开：Promise<7> → { value: 7, done: true }。
+    Value* inner = f.ctx->createPromise();
+    neo::core::promiseFulfill(f.ctx.get(), inner, f.ctx->createNumber(7));
+    Value* p = f.call(ret, gen, 1, &inner);
+    f.drain();
+    ASSERT_EQ(asPromise(p)->state, PromiseState::Fulfilled);
+    Value* r = asPromise(p)->result;
+    EXPECT_DOUBLE_EQ(num(f.prop(r, "value")), 7.0);
+    EXPECT_TRUE(flag(f.prop(r, "done")));
 }
 
 TEST(AsyncGeneratorTest, ReturnInjectsIntoBody) {

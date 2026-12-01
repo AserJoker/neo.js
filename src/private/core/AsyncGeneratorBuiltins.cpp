@@ -359,8 +359,11 @@ void asyncGeneratorResumeNext(IContext* ctx, Value* gen) {
                     settleResolve(ctx, ag, undefinedOf(ctx), true);
                     break;
                 case AsyncGeneratorRequestType::Return:
-                    settleResolve(ctx, ag, req.value, true);
-                    break;
+                    // §27.6.3.7 AsyncGeneratorAwaitReturn：return 值需先 await
+                    // （PromiseResolve(%Promise%, value) 后再 settle）。
+                    ag->asyncState = AsyncGeneratorState::AwaitingReturn;
+                    awaitValue(ctx, gen, req.value, 1);
+                    return;
                 case AsyncGeneratorRequestType::Throw:
                     settleReject(ctx, ag, req.value);
                     break;
@@ -377,9 +380,9 @@ void asyncGeneratorResumeNext(IContext* ctx, Value* gen) {
     if (ag->asyncState == AsyncGeneratorState::SuspendedStart) {
         // 未启动：return 直接完成、throw 直接拒绝，不运行函数体
         if (req.type == AsyncGeneratorRequestType::Return) {
-            ag->asyncState = AsyncGeneratorState::Completed;
-            settleResolve(ctx, ag, req.value, true);
-            asyncGeneratorResumeNext(ctx, gen);
+            // §27.6.3.7：suspendedStart 的 return 同样先 await 其值。
+            ag->asyncState = AsyncGeneratorState::AwaitingReturn;
+            awaitValue(ctx, gen, req.value, 1);
             return;
         }
         if (req.type == AsyncGeneratorRequestType::Throw) {
