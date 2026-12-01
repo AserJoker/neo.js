@@ -146,6 +146,36 @@ TEST(AsyncCompilerTest, AwaitResolvesAndReturns) {
     EXPECT_DOUBLE_EQ(number(g_captured), 42.0);
 }
 
+TEST(AsyncCompilerTest, FinallyValueThunkIsNonConstructible) {
+    Fixture f;
+    runScript(f,
+              "var all = [];\n"
+              "var then = Promise.prototype.then;\n"
+              "Promise.prototype.then = function(resolve) {\n"
+              "  all.push(resolve);\n"
+              "  return then.call(this, resolve);\n"
+              "};\n"
+              "var value = {};\n"
+              "var p = Promise.resolve(value).finally(function() {});",
+              "p");
+    while (f.ctx->hasRunnableTask()) {
+        Value* taskResult = f.ctx->runOneTask();
+        EXPECT_FALSE(isErrorValue(taskResult));
+    }
+    // valueThunk 是不可构造的匿名内建函数：无自有 prototype，调用返回原值对象。
+    Value* result = runScript(f,
+                              "var thunk;\n"
+                              "for (var i = 0; i < all.length; i++) {\n"
+                              "  if (all[i].length === 0) thunk = all[i];\n"
+                              "}\n"
+                              "var result = (thunk !== undefined) + ':' +\n"
+                              "             (thunk.prototype === undefined) + ':' +\n"
+                              "             (typeof thunk() === 'object');",
+                              "result");
+    ASSERT_NE(result, nullptr);
+    EXPECT_EQ(string(result), "true:true:true");
+}
+
 TEST(AsyncCompilerTest, AsyncArrowReturnsPromise) {
     Fixture f;
     Value* promise = runScript(f,

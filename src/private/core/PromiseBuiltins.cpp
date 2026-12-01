@@ -511,10 +511,13 @@ Value* finallyThenHandler(IContext* ctx, Value* /*self*/, size_t argc, Value* ar
     Value* p = promiseResolveCtor(ctx, ctor, r);
     if (detail::isErrorValue(p)) return p;
 
-    // valueThunk：返回原值
+    // valueThunk：匿名内建函数，不可构造（§27.2.5.3 Then Finally Functions）。
+    FunctionCreateOptions thunkOpts;
+    thunkOpts.constructible = false;
+    thunkOpts.hasPrototypeProperty = false;
     Value* thunk = ctx->createNativeFunction(
         [](IContext* c, Value* /*self*/, size_t, Value*[]) { return captured(c, "__value"); },
-        0);
+        0, {}, thunkOpts);
     if (thunk == ctx->oomValue()) return thunk;
     ctx->captureValue(thunk, "__value", value);
     Value* thenFn = ctx->getProperty(p, "then");
