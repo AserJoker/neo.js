@@ -347,6 +347,24 @@ TEST(AsyncGeneratorTest, ThrowInjectsIntoBody) {
 
 // ===== 原型与协议 =====
 
+TEST(AsyncGeneratorTest, InvalidThisRejectsInsteadOfThrowing) {
+    Fixture f;
+    Value* proto = f.ctx->asyncGeneratorPrototype();
+    ASSERT_NE(proto, nullptr);
+    // 非对象 this：next 返回 rejected promise，而非同步抛 TypeError。
+    Value* next = f.prop(proto, "next");
+    Value* p = f.call(next, f.ctx->createNumber(1));
+    ASSERT_EQ(p->type()->kind(), TypeKind::Promise);
+    f.drain();
+    EXPECT_EQ(asPromise(p)->state, PromiseState::Rejected);
+
+    // 普通对象（无 [[AsyncGeneratorState]]）同样返回 rejected promise。
+    Value* p2 = f.call(next, f.ctx->createObject());
+    ASSERT_EQ(p2->type()->kind(), TypeKind::Promise);
+    f.drain();
+    EXPECT_EQ(asPromise(p2)->state, PromiseState::Rejected);
+}
+
 TEST(AsyncGeneratorTest, PrototypeChain) {
     Fixture f;
     Value* fn = f.asyncGenFn(body3, "g");

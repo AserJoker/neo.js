@@ -415,16 +415,28 @@ void asyncGeneratorResumeNext(IContext* ctx, Value* gen) {
 
 Value* asyncGeneratorEnqueue(IContext* ctx, Value* gen,
                              AsyncGeneratorRequestType type, Value* value) {
-    AsyncGeneratorData* ag = asAsyncGenerator(gen);
-    if (ag == nullptr) {
-        return detail::typeError(ctx, "AsyncGenerator method called on incompatible receiver");
-    }
+    // 规范 AsyncGeneratorEnqueue：先建 promise capability，再校验 [[AsyncGeneratorState]]。
+    // 校验失败时以 TypeError 拒绝并返回该 promise，而不是同步抛出（§27.6.3.3 步骤 3）。
     Value* ctor = ctx->promiseCtor();
     if (ctor == nullptr) {
         return detail::typeError(ctx, "Promise intrinsic is not available");
     }
     PromiseCapability cap;
     if (Value* err = createPromiseCapability(ctx, ctor, cap)) return err;
+
+    AsyncGeneratorData* ag = asAsyncGenerator(gen);
+    if (ag == nullptr) {
+        Value* exc = detail::typeError(
+            ctx, "AsyncGenerator method called on incompatible receiver");
+        if (detail::isErrorValue(exc) &&
+            exc->type()->kind() == TypeKind::Exception) {
+            exc = static_cast<ExceptionData*>(exc->data())->child;
+        }
+        Value* rejectArgs[1] = {exc};
+        Value* r = ctx->call(cap.reject, ctx->createUndefined(), 1, rejectArgs);
+        if (detail::isErrorValue(r)) return r;
+        return cap.promise;
+    }
 
     AsyncGeneratorRequest req;
     req.type = type;
