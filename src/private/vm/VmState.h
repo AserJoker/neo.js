@@ -67,6 +67,12 @@ struct VmState {
     neo::core::Scope* currentScope = nullptr;
     // yield* 委托中的被委托迭代器（非空表示当前挂起点属于委托）。
     neo::core::Value* delegateIterator = nullptr;
+    // GetIterator 时缓存的 [[NextMethod]]。
+    neo::core::Value* delegateNext = nullptr;
+    // 异步委托：迭代器是否异步、正在等待的内层方法结果阶段、是否来自 throw()。
+    bool delegateAsync = false;
+    uint8_t delegateAwait = 0;
+    bool delegateThrow = false;
 };
 
 // GC 遍历：栈上的 Value 与 try 帧的 res。作用域由协程的 execScope 遍历覆盖。
@@ -80,6 +86,9 @@ inline void visitVmState(VmState* state, neo::core::IGCVisitor* visitor) {
     }
     if (state->delegateIterator != nullptr) {
         visitor->visit(state->delegateIterator);
+    }
+    if (state->delegateNext != nullptr) {
+        visitor->visit(state->delegateNext);
     }
 }
 

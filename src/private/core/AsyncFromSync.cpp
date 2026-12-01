@@ -143,7 +143,8 @@ Value* asyncFromSyncThrow(IContext* ctx, Value*, size_t argc, Value* argv[]) {
         throwFn->type()->kind() == TypeKind::Null) {
         // 无 throw：先 IteratorClose(record, normal)，其错误优先；再拒绝 TypeError。
         Value* closeErr = iteratorClose(ctx, iterator, nullptr);
-        if (isErrorValue(closeErr)) return closeErr;
+        // iteratorClose 正常完成时返回 nullptr（无 completion）。
+        if (closeErr != nullptr && isErrorValue(closeErr)) return closeErr;
         return typeError(ctx, "The iterator does not provide a 'throw' method");
     }
     if (!isCallable(throwFn)) {

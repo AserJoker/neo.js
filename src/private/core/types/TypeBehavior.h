@@ -637,17 +637,23 @@ inline Value* getAsyncIterator(IContext* ctx, Value* obj) {
     Value* method = ctx->getProperty(
         obj, ctx->getWellKnownSymbol(WellKnownSymbol::AsyncIterator));
     if (isErrorValue(method)) return method;
-    if (!isCallable(method)) {
-        Value* syncIterator = getIterator(ctx, obj);
-        if (isErrorValue(syncIterator)) return syncIterator;
-        return createAsyncFromSyncIterator(ctx, syncIterator);
+    // GetMethod：undefined/null 视为缺失并回退同步迭代器；其他非可调用值
+    // 直接抛 TypeError，不再读取 @@iterator（§7.3.10）。
+    TypeKind methodKind = method->type()->kind();
+    if (methodKind != TypeKind::Undefined && methodKind != TypeKind::Null) {
+        if (!isCallable(method)) {
+            return typeError(ctx, "[Symbol.asyncIterator] is not a function");
+        }
+        Value* iter = ctx->call(method, obj, 0, nullptr);
+        if (isErrorValue(iter)) return iter;
+        if (!isObjectKind(iter->type()->kind())) {
+            return typeError(ctx, "iterator result is not an object");
+        }
+        return iter;
     }
-    Value* iter = ctx->call(method, obj, 0, nullptr);
-    if (isErrorValue(iter)) return iter;
-    if (!isObjectKind(iter->type()->kind())) {
-        return typeError(ctx, "iterator result is not an object");
-    }
-    return iter;
+    Value* syncIterator = getIterator(ctx, obj);
+    if (isErrorValue(syncIterator)) return syncIterator;
+    return createAsyncFromSyncIterator(ctx, syncIterator);
 }
 
 // IteratorNext(iterator, value)（ES2024 §7.4.3）：

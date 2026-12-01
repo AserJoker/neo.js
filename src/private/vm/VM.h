@@ -146,6 +146,13 @@ private:
     // yield* 单步：把 sent（正常值/Throw/Return）转发给被委托迭代器。
     // 返回 nullptr 表示委托完成（结果已压栈）；否则返回 Yield Interrupt 或错误。
     neo::core::Value* delegateStep(neo::core::Value* sent);
+    // 异步委托：await 得到内层结果后按其来源继续（next/throw 或 return）。
+    neo::core::Value* delegateStepResult(neo::core::Value* result);
+    neo::core::Value* delegateReturnResult(neo::core::Value* result);
+    // 内层方法结果需 Await 时返回 Await Interrupt（由异步生成器 runner 消费）。
+    neo::core::Value* awaitDelegate(neo::core::Value* value);
+    // 结束委托状态。
+    void clearDelegate();
 
     // 取 Code::strings[index]；越界返回 nullptr。
     const std::string* stringOperand(uint32_t index) const;
@@ -368,6 +375,15 @@ private:
     std::vector<TryFrame> tryStack_;
     // yield* 委托中的被委托迭代器（nullptr = 不在委托中）。
     neo::core::Value* delegateIterator_ = nullptr;
+    // GetIterator 时缓存的 [[NextMethod]]（Iterator Record 的一部分）。
+    neo::core::Value* delegateNext_ = nullptr;
+    // 被委托迭代器是否为异步（异步生成器的 yield*）。
+    bool delegateAsync_ = false;
+    // 正在等待的内层方法结果：0=无，1=next/throw 结果，2=return 结果，
+    // 3=throw 且 done=true 时要 await 的 value。
+    uint8_t delegateAwait_ = 0;
+    // 当前等待的结果来自 throw()（done=true 时需 await value）。
+    bool delegateThrow_ = false;
 
     // eval 完成值模式（ADR-033）：break/continue 携带完成值，try 帧做
     // UpdateEmpty(abrupt, undefined) 归一化。

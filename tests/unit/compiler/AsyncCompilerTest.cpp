@@ -362,3 +362,60 @@ TEST(AsyncCompilerTest, UncaughtRejectionPropagates) {
     settle(f.ctx.get(), promise);
     EXPECT_EQ(string(g_captured), "bad");
 }
+
+// 异步生成器的 yield* 委托异步迭代器：next() 返回的 Promise 先 Await，
+// [[NextMethod]] 在 GetIterator 时只读取一次。
+TEST(AsyncCompilerTest, AsyncGeneratorYieldStarAsyncIterator) {
+    Fixture f;
+    Value* promise = runScript(
+        f,
+        "var log = [];\n"
+        "var nextGets = 0;\n"
+        "var obj = {\n"
+        "  [Symbol.asyncIterator]() { return {\n"
+        "    get next() { nextGets++; return function(v) {\n"
+        "      return Promise.resolve(v === undefined\n"
+        "        ? { value: 1, done: false }\n"
+        "        : { value: 2, done: true });\n"
+        "    }; }\n"
+        "  }; }\n"
+        "};\n"
+        "async function* g() { var x = yield* obj; return x + 10; }\n"
+        "var it = g();\n"
+        "var p = it.next().then(function(r) {\n"
+        "  log.push(r.value + ':' + r.done);\n"
+        "  return it.next('again');\n"
+        "}).then(function(r) {\n"
+        "  log.push(r.value + ':' + r.done);\n"
+        "  return nextGets;\n"
+        "});",
+        "p");
+    ASSERT_FALSE(isErrorValue(promise));
+    settle(f.ctx.get(), promise);
+    EXPECT_DOUBLE_EQ(number(g_captured), 1.0);
+    Value* log = runScript(f, "var r = log.join(',');", "r");
+    ASSERT_NE(log, nullptr);
+    EXPECT_EQ(string(log), "1:false,12:true");
+}
+
+// 异步生成器 yield* 的 return()：结果 Promise 先 Await，done=false 时产出
+// 其 value（AsyncGeneratorYield），而不是原样返回结果对象。
+TEST(AsyncCompilerTest, AsyncGeneratorYieldStarAsyncReturn) {
+    Fixture f;
+    Value* promise = runScript(
+        f,
+        "var obj = {\n"
+        "  [Symbol.asyncIterator]() { return this; },\n"
+        "  next() { return Promise.resolve({ value: 1, done: false }); },\n"
+        "  return(v) { return Promise.resolve({ value: v + 1, done: false }); }\n"
+        "};\n"
+        "async function* g() { yield* obj; }\n"
+        "var it = g();\n"
+        "var p = it.next().then(function() {\n"
+        "  return it.return(41);\n"
+        "}).then(function(r) { return r.value + ':' + r.done; });",
+        "p");
+    ASSERT_FALSE(isErrorValue(promise));
+    settle(f.ctx.get(), promise);
+    EXPECT_EQ(string(g_captured), "42:false");
+}

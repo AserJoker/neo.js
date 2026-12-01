@@ -14,6 +14,7 @@
 #include "core/OperatorKind.h"
 #include "core/Scope.h"
 #include "core/types/Exception.h"
+#include "core/types/Function.h"
 #include "core/types/Interrupt.h"
 #include "core/types/Number.h"
 #include "core/types/TypeBehavior.h"
@@ -697,6 +698,10 @@ VmState VM::snapshot() const {
     state.rootScope = rootScope_;
     state.currentScope = ctx_->current();
     state.delegateIterator = delegateIterator_;
+    state.delegateNext = delegateNext_;
+    state.delegateAsync = delegateAsync_;
+    state.delegateAwait = delegateAwait_;
+    state.delegateThrow = delegateThrow_;
     return state;
 }
 
@@ -718,6 +723,10 @@ void VM::restore(const VmState& state) {
     entryScope_ = state.entryScope;
     rootScope_ = state.rootScope;
     delegateIterator_ = state.delegateIterator;
+    delegateNext_ = state.delegateNext;
+    delegateAsync_ = state.delegateAsync;
+    delegateAwait_ = state.delegateAwait;
+    delegateThrow_ = state.delegateThrow;
     if (state.currentScope != nullptr) {
         ctx_->setCurrentScope(state.currentScope);
     }
@@ -729,6 +738,42 @@ Value* VM::resume(const VmState& state, Value* sent) {
     // 被委托值 await 失败后的 throw 已自行关闭迭代器，直接作用于 yield* 表达式。
     const bool skipDelegate =
         detail::isInterruptValue(sent) && asInterrupt(sent)->skipDelegate;
+    // 被委托值 await 失败已关闭内层迭代器：yield* 以 throw 终止，清空委托状态，
+    // 避免后续挂起点把消费者输入误转发给已关闭的迭代器。
+    if (skipDelegate && delegateIterator_ != nullptr) clearDelegate();
+    // 异步委托：等待的是内层 next/return/throw 返回的 Promise 结果，而不是
+    // 消费者输入。拒绝（Throw 注入）直接抛到 yield* 表达式，规范不做 IteratorClose。
+    if (delegateIterator_ != nullptr && delegateAwait_ != 0 && !skipDelegate) {
+        const uint8_t phase = delegateAwait_;
+        delegateAwait_ = 0;
+        if (detail::isInterruptValue(sent) &&
+            asInterrupt(sent)->kind == neo::core::InterruptKind::Throw) {
+            clearDelegate();
+            Value* pending = dispatchException(asInterrupt(sent)->value);
+            if (pending != nullptr) return pending;
+            return execute();
+        }
+        Value* resolved = sent != nullptr ? sent : ctx_->createUndefined();
+        Value* pending = nullptr;
+        if (phase == 3) {
+            // throw 且 done=true：await 后的值作为 yield* 表达式的值。
+            clearDelegate();
+            push(resolved);
+        } else if (phase == 2) {
+            pending = delegateReturnResult(resolved);
+        } else {
+            pending = delegateStepResult(resolved);
+        }
+        if (pending != nullptr) {
+            if (pending->type()->kind() == neo::core::TypeKind::Exception) {
+                Value* error = dispatchException(pending);
+                if (error != nullptr) return error;
+            } else {
+                return pending;
+            }
+        }
+        return execute();
+    }
     if (delegateIterator_ != nullptr && !skipDelegate) {
         Value* pending = delegateStep(sent);
         if (pending != nullptr) {
@@ -3587,46 +3632,116 @@ Value* VM::opYieldDelegate() {
         return badBytecode("yield_delegate: operand stack underflow");
     }
     Value* iterable = pop();
-    Value* iterator = detail::getIterator(ctx_, iterable);
+    // 异步生成器的 yield* 走异步迭代协议；同步可迭代对象由
+    // GetIterator(obj, async) 包成 %AsyncFromSyncIterator%。
+    Value* fn = ctx_->currentFunction();
+    bool asyncDelegate = false;
+    if (fn != nullptr && fn->type()->kind() == TypeKind::Function) {
+        auto* fd = static_cast<neo::core::FunctionData*>(fn->data());
+        asyncDelegate = fd->generator && fd->asyncScript;
+    }
+    Value* iterator = asyncDelegate ? detail::getAsyncIterator(ctx_, iterable)
+                                    : detail::getIterator(ctx_, iterable);
     if (detail::isErrorValue(iterator)) return fail(iterator);
+    // GetIterator 同时取一次 [[NextMethod]] 并缓存到 Iterator Record；后续迭代
+    // 只用缓存的方法调用，不再重复读取 next 属性（§7.4.2）。
+    Value* nextMethod = ctx_->getProperty(iterator, "next");
+    if (detail::isErrorValue(nextMethod)) return fail(nextMethod);
     delegateIterator_ = iterator;
+    delegateNext_ = nextMethod;
+    delegateAsync_ = asyncDelegate;
+    delegateAwait_ = 0;
+    delegateThrow_ = false;
     Value* pending = delegateStep(ctx_->createUndefined());
     if (pending != nullptr) return pending;
     return nullptr;
 }
 
+void VM::clearDelegate() {
+    delegateIterator_ = nullptr;
+    delegateNext_ = nullptr;
+    delegateAsync_ = false;
+    delegateAwait_ = 0;
+    delegateThrow_ = false;
+}
+
+Value* VM::awaitDelegate(Value* value) {
+    return ctx_->createInterrupt(neo::core::InterruptKind::Await, pc_, value);
+}
+
+Value* VM::delegateStepResult(Value* result) {
+    // IteratorNext 的结果必须是对象（§7.4.2）。
+    if (!detail::isObjectKind(result->type()->kind())) {
+        clearDelegate();
+        return fail(detail::typeError(ctx_, "iterator result is not an object"));
+    }
+    Value* done = ctx_->getProperty(result, "done");
+    if (detail::isErrorValue(done)) {
+        clearDelegate();
+        return fail(done);
+    }
+    if (ctx_->toBoolean(done)) {
+        Value* value = ctx_->getProperty(result, "value");
+        if (detail::isErrorValue(value)) {
+            clearDelegate();
+            return fail(value);
+        }
+        // 异步 throw 且 done=true：规范要求先 Await(value) 再作为 yield* 的值。
+        if (delegateAsync_ && delegateThrow_) {
+            delegateAwait_ = 3;
+            delegateThrow_ = false;
+            return awaitDelegate(value);
+        }
+        clearDelegate();
+        push(value);
+        return nullptr;
+    }
+    // done=false：不读取 value，直接把迭代器结果对象交给 GeneratorYield
+    // （§14.4.14 步骤 v），由生成器原样返回给调用方。
+    Value* signal = ctx_->createInterrupt(neo::core::InterruptKind::Yield, pc_, result);
+    if (detail::isInterruptValue(signal)) {
+        neo::core::asInterrupt(signal)->delegateResult = true;
+        neo::core::asInterrupt(signal)->delegateIterator = delegateIterator_;
+    }
+    delegateAwait_ = 0;
+    delegateThrow_ = false;
+    return signal;
+}
+
+Value* VM::delegateReturnResult(Value* result) {
+    if (!detail::isObjectKind(result->type()->kind())) {
+        clearDelegate();
+        return fail(detail::typeError(ctx_, "iterator result is not an object"));
+    }
+    Value* done = ctx_->getProperty(result, "done");
+    if (detail::isErrorValue(done)) {
+        clearDelegate();
+        return fail(done);
+    }
+    if (ctx_->toBoolean(done)) {
+        Value* value = ctx_->getProperty(result, "value");
+        if (detail::isErrorValue(value)) {
+            clearDelegate();
+            return fail(value);
+        }
+        clearDelegate();
+        // 异步生成器的 return 值由 runner 在 Return 分支 Await（kind=1）。
+        return unwindReturn(value);
+    }
+    // done=false：不读取 value，原样产出迭代器结果对象
+    // （§14.4.14 步骤 c.viii GeneratorYield(innerReturnResult)）。
+    Value* signal = ctx_->createInterrupt(neo::core::InterruptKind::Yield, pc_, result);
+    if (detail::isInterruptValue(signal)) {
+        neo::core::asInterrupt(signal)->delegateResult = true;
+        neo::core::asInterrupt(signal)->delegateIterator = delegateIterator_;
+    }
+    delegateAwait_ = 0;
+    return signal;
+}
+
 Value* VM::delegateStep(Value* sent) {
     Value* iterator = delegateIterator_;
     if (iterator == nullptr) return badBytecode("yield_delegate: missing iterator");
-
-    auto finish = [this]() { delegateIterator_ = nullptr; };
-    auto stepResult = [this, iterator](Value* result) -> Value* {
-        // IteratorNext 的结果必须是对象（§7.4.2）。
-        if (!detail::isObjectKind(result->type()->kind())) {
-            delegateIterator_ = nullptr;
-            return fail(detail::typeError(ctx_, "iterator result is not an object"));
-        }
-        Value* done = ctx_->getProperty(result, "done");
-        if (detail::isErrorValue(done)) {
-            delegateIterator_ = nullptr;
-            return fail(done);
-        }
-        if (ctx_->toBoolean(done)) {
-            delegateIterator_ = nullptr;
-            Value* value = ctx_->getProperty(result, "value");
-            if (detail::isErrorValue(value)) return fail(value);
-            push(value);
-            return nullptr;
-        }
-        // done=false：不读取 value，直接把迭代器结果对象交给 GeneratorYield
-        // （§14.4.14 步骤 v），由生成器原样返回给调用方。
-        Value* signal = ctx_->createInterrupt(neo::core::InterruptKind::Yield, pc_, result);
-        if (detail::isInterruptValue(signal)) {
-            neo::core::asInterrupt(signal)->delegateResult = true;
-            neo::core::asInterrupt(signal)->delegateIterator = iterator;
-        }
-        return signal;
-    };
 
     bool isThrow = false;
     bool isReturn = false;
@@ -3650,88 +3765,90 @@ Value* VM::delegateStep(Value* sent) {
         }
         Value* method = ctx_->getProperty(iterator, "throw");
         if (detail::isErrorValue(method)) {
-            finish();
+            clearDelegate();
             return fail(method);
         }
-        if (!detail::isCallable(method)) {
-            // 无 throw：先 IteratorClose(iterator, normal)，其错误优先于
-            // “缺少 throw 方法”的 TypeError（§14.4.14 步骤 b.iii.2）。
+        const TypeKind methodKind = method->type()->kind();
+        const bool missing = methodKind == neo::core::TypeKind::Undefined ||
+                             methodKind == neo::core::TypeKind::Null;
+        if (missing || !detail::isCallable(method)) {
+            // 无 throw：先关闭迭代器，其错误优先于“缺少 throw 方法”的 TypeError
+            // （§14.4.14 步骤 b.iii.2）。异步迭代器此时 completion 已是 throw，
+            // AsyncIteratorClose 只调用 return() 而不等待其结果。
             Value* closeErr = detail::iteratorClose(ctx_, iterator, nullptr);
-            finish();
+            clearDelegate();
             if (closeErr != nullptr && detail::isErrorValue(closeErr)) {
                 return fail(closeErr);
+            }
+            if (!missing) {
+                return fail(detail::typeError(ctx_, "iterator throw is not a function"));
             }
             return fail(detail::typeError(
                 ctx_, "The iterator does not provide a 'throw' method"));
         }
         Value* result = ctx_->call(method, iterator, 1, &payload);
         if (detail::isErrorValue(result)) {
-            finish();
+            clearDelegate();
             return fail(result);
         }
-        return stepResult(result);
+        if (delegateAsync_) {
+            delegateAwait_ = 1;
+            delegateThrow_ = true;
+            return awaitDelegate(result);
+        }
+        return delegateStepResult(result);
     }
 
     if (isReturn) {
         Value* method = ctx_->getProperty(iterator, "return");
         if (detail::isErrorValue(method)) {
-            finish();
+            clearDelegate();
             return fail(method);
         }
-        if (!detail::isCallable(method)) {
-            finish();
+        const TypeKind methodKind = method->type()->kind();
+        if (methodKind == neo::core::TypeKind::Undefined ||
+            methodKind == neo::core::TypeKind::Null) {
+            clearDelegate();
             return unwindReturn(payload);
+        }
+        if (!detail::isCallable(method)) {
+            clearDelegate();
+            return fail(detail::typeError(ctx_, "iterator return is not a function"));
         }
         Value* result = ctx_->call(method, iterator, 1, &payload);
         if (detail::isErrorValue(result)) {
-            finish();
+            clearDelegate();
             return fail(result);
         }
-        if (!detail::isObjectKind(result->type()->kind())) {
-            finish();
-            return fail(detail::typeError(ctx_, "iterator result is not an object"));
+        if (delegateAsync_) {
+            delegateAwait_ = 2;
+            return awaitDelegate(result);
         }
-        Value* done = ctx_->getProperty(result, "done");
-        if (detail::isErrorValue(done)) {
-            finish();
-            return fail(done);
-        }
-        if (ctx_->toBoolean(done)) {
-            Value* value = ctx_->getProperty(result, "value");
-            if (detail::isErrorValue(value)) {
-                finish();
-                return fail(value);
-            }
-            finish();
-            return unwindReturn(value);
-        }
-        // done=false：不读取 value，原样产出迭代器结果对象
-        // （§14.4.14 步骤 c.viii GeneratorYield(innerReturnResult)）。
-        Value* signal = ctx_->createInterrupt(neo::core::InterruptKind::Yield, pc_, result);
-        if (detail::isInterruptValue(signal)) {
-            neo::core::asInterrupt(signal)->delegateResult = true;
-            neo::core::asInterrupt(signal)->delegateIterator = iterator;
-        }
-        return signal;
+        return delegateReturnResult(result);
     }
 
-    Value* method = ctx_->getProperty(iterator, "next");
-    if (detail::isErrorValue(method)) {
-        finish();
-        return fail(method);
-    }
-    if (!detail::isCallable(method)) {
-        finish();
+    Value* method = delegateNext_;
+    if (method == nullptr) {
+        clearDelegate();
         return fail(detail::typeError(
             ctx_, "The iterator does not provide a 'next' method"));
+    }
+    if (!detail::isCallable(method)) {
+        clearDelegate();
+        return fail(detail::typeError(ctx_, "iterator next is not a function"));
     }
     Value* arg = sent != nullptr ? sent : ctx_->createUndefined();
     Value* result = ctx_->call(method, iterator, 1, &arg);
     if (detail::isErrorValue(result)) {
-        finish();
+        clearDelegate();
         return fail(result);
     }
-    return stepResult(result);
+    if (delegateAsync_) {
+        delegateAwait_ = 1;
+        delegateThrow_ = false;
+        return awaitDelegate(result);
+    }
+    return delegateStepResult(result);
 }
 
 Value* VM::opAwait() {
