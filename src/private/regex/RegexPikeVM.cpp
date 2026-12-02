@@ -81,6 +81,7 @@ MatchResult RegexPikeVM::exec(ExecOptions options) {
         // 输入边界：每个元素是一个 UTF-16 码元位置。u 模式按码点推进，
         // 与回溯 VM 的外层起点扫描保持一致。
         std::vector<std::size_t> unitPos;
+        unitPos.reserve(subject_.size() + 1);
         unitPos.push_back(start);
         std::size_t cursor = start;
         while (cursor < subject_.size()) {
@@ -101,13 +102,22 @@ MatchResult RegexPikeVM::exec(ExecOptions options) {
             program_.scratchCount, 0);
 
         std::vector<Thread> clist;
+        // 复用每个输入位置的容器，避免逐位置重建 vector/unordered_set 的堆分配。
+        // nextList/nextVisited 与 clist 通过 swap 轮换，每轮开头 clear 保留容量。
+        std::vector<Thread> nextList;
+        Visited visited;
+        Visited nextVisited;
+        clist.reserve(program_.instructions.size());
+        nextList.reserve(program_.instructions.size());
 
         for (std::size_t index = 0; index < count; ++index) {
             const std::size_t pos = unitPos[index];
+            nextList.clear();
+            nextVisited.clear();
 
             // 非 sticky：每个起点以最低优先级加入，保证 leftmost-first。
             if (!matched && (!options.anchored || index == 0)) {
-                Visited visited;
+                visited.clear();
                 Thread startThread;
                 startThread.pc = 0;
                 startThread.captures = initialCaptures;
@@ -116,8 +126,6 @@ MatchResult RegexPikeVM::exec(ExecOptions options) {
                                 best, matched);
             }
 
-            std::vector<Thread> nextList;
-            Visited nextVisited;
             const std::size_t nextPos =
                 index + 1 < count ? unitPos[index + 1] : pos;
 
@@ -212,7 +220,7 @@ MatchResult RegexPikeVM::exec(ExecOptions options) {
             if (aborted_) break;
             if (index + 1 >= count) break;
             if (matched && nextList.empty()) break;
-            clist = std::move(nextList);
+            clist.swap(nextList);
         }
     } catch (const std::bad_alloc&) {
         result.status = MatchStatus::Oom;

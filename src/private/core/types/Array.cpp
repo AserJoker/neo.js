@@ -51,32 +51,123 @@ bool parseArrayIndex(const std::string& key, uint32_t& out) {
 
 // —— ArrayData ——
 
+const Property* ArrayData::findElement(uint32_t index) const {
+    if (sparse_) {
+        auto it = sparseMap_.find(index);
+        return it == sparseMap_.end() ? nullptr : &it->second;
+    }
+    if (index >= dense_.size()) return nullptr;
+    const Property& p = dense_[index];
+    return isHole(p) ? nullptr : &p;
+}
+
+Property* ArrayData::findElementMutable(uint32_t index) {
+    if (sparse_) {
+        auto it = sparseMap_.find(index);
+        return it == sparseMap_.end() ? nullptr : &it->second;
+    }
+    if (index >= dense_.size()) return nullptr;
+    Property& p = dense_[index];
+    return isHole(p) ? nullptr : &p;
+}
+
+void ArrayData::migrateToSparse() {
+    if (sparse_) return;
+    sparseMap_.reserve(presentCount_ * 2 + 8);
+    for (uint32_t i = 0; i < dense_.size(); ++i) {
+        if (!isHole(dense_[i])) sparseMap_.emplace(i, dense_[i]);
+    }
+    dense_.clear();
+    dense_.shrink_to_fit();
+    sparse_ = true;
+}
+
+void ArrayData::putElement(uint32_t index, const Property& prop) {
+    if (!sparse_) {
+        // 一次性迁移：索引越界，或稠密度过低（大量空洞）。
+        if (index >= kArrayDenseLimit ||
+            (dense_.size() > 1024 && (presentCount_ + 1) * 4 < dense_.size())) {
+            migrateToSparse();
+        }
+    }
+    if (sparse_) {
+        auto it = sparseMap_.find(index);
+        if (it == sparseMap_.end()) {
+            sparseMap_.emplace(index, prop);
+            ++presentCount_;
+        } else {
+            it->second = prop;
+        }
+        return;
+    }
+    if (index >= dense_.size()) dense_.resize(index + 1);
+    Property& slot = dense_[index];
+    if (isHole(slot)) ++presentCount_;
+    slot = prop;
+}
+
+bool ArrayData::eraseElement(uint32_t index) {
+    if (sparse_) {
+        auto it = sparseMap_.find(index);
+        if (it == sparseMap_.end()) return false;
+        sparseMap_.erase(it);
+        --presentCount_;
+        return true;
+    }
+    if (index >= dense_.size()) return false;
+    Property& slot = dense_[index];
+    if (isHole(slot)) return false;
+    slot = Property{};
+    --presentCount_;
+    return true;
+}
+
+void ArrayData::collectElementIndices(std::vector<uint32_t>& out) const {
+    if (sparse_) {
+        out.reserve(out.size() + sparseMap_.size());
+        for (const auto& entry : sparseMap_) out.push_back(entry.first);
+    } else {
+        out.reserve(out.size() + presentCount_);
+        for (uint32_t i = 0; i < dense_.size(); ++i) {
+            if (!isHole(dense_[i])) out.push_back(i);
+        }
+    }
+}
+
 Value* ArrayData::elementAt(uint32_t index) const {
-    auto it = elements.find(index);
-    if (it == elements.end() || isAccessorDescriptor(it->second)) return nullptr;
-    return it->second.value;
+    const Property* p = findElement(index);
+    if (p == nullptr || isAccessorDescriptor(*p)) return nullptr;
+    return p->value;
 }
 
 bool ArrayData::hasElement(uint32_t index) const {
-    return elements.find(index) != elements.end();
+    return findElement(index) != nullptr;
 }
 
 void ArrayData::setElement(uint32_t index, Value* value) {
-    elements[index] = Property{value, true, true, true, nullptr, nullptr};
+    putElement(index, Property{value, true, true, true, nullptr, nullptr});
     if (index + 1 > length_) length_ = index + 1;
 }
 
 bool ArrayData::removeElement(uint32_t index) {
-    return elements.erase(index) != 0;
+    return eraseElement(index);
 }
 
 void ArrayData::setLength(uint32_t n) {
-    for (auto it = elements.begin(); it != elements.end();) {
-        if (it->first >= n) {
-            it = elements.erase(it);
-        } else {
-            ++it;
+    if (sparse_) {
+        for (auto it = sparseMap_.begin(); it != sparseMap_.end();) {
+            if (it->first >= n) {
+                it = sparseMap_.erase(it);
+                --presentCount_;
+            } else {
+                ++it;
+            }
         }
+    } else if (n < dense_.size()) {
+        for (uint32_t i = n; i < dense_.size(); ++i) {
+            if (!isHole(dense_[i])) --presentCount_;
+        }
+        dense_.resize(n);
     }
     length_ = n;
 }
@@ -85,11 +176,17 @@ void ArrayData::enumerateChildren(IGCVisitor* visitor) {
     // 继承的对象字段：prototype + 命名属性 + 符号属性 + 私有槽
     ObjectData::enumerateChildren(visitor);
     // 索引属性：value/getter/setter 全部保活。
-    for (auto& [index, prop] : elements) {
-        (void)index;
+    auto visit = [visitor](const Property& prop) {
         if (prop.value != nullptr) visitor->visit(prop.value);
         if (prop.getter != nullptr) visitor->visit(prop.getter);
         if (prop.setter != nullptr) visitor->visit(prop.setter);
+    };
+    if (sparse_) {
+        for (const auto& entry : sparseMap_) visit(entry.second);
+    } else {
+        for (const Property& prop : dense_) {
+            if (!isHole(prop)) visit(prop);
+        }
     }
 }
 
@@ -181,9 +278,8 @@ Value* ArrayType::getOwnProperty(IContext* ctx, Value* self, const PropertyKey& 
         }
         uint32_t index = 0;
         if (parseArrayIndex(key.name, index)) {
-            auto it = d->elements.find(index);
-            if (it != d->elements.end()) {
-                out = it->second;
+            if (const Property* p = d->findElement(index)) {
+                out = *p;
                 exists = true;
             }
             return nullptr;
@@ -201,11 +297,7 @@ Value* ArrayType::ownKeys(IContext* ctx, Value* self, std::vector<Value*>& out,
         if (pins != nullptr) pins->push_back(std::make_unique<PinGuard>(k));
     };
     std::vector<uint32_t> indices;
-    indices.reserve(d->elements.size());
-    for (const auto& [index, prop] : d->elements) {
-        (void)prop;
-        indices.push_back(index);
-    }
+    d->collectElementIndices(indices);
     std::sort(indices.begin(), indices.end());
     for (uint32_t index : indices) {
         Value* k = ctx->createString(std::to_string(index));
@@ -251,10 +343,10 @@ Value* ArrayType::deleteProperty(IContext* ctx, Value* self, Value* key) {
         uint32_t index = 0;
         if (parseArrayIndex(k, index)) {
             auto* d = static_cast<ArrayData*>(self->data());
-            auto it = d->elements.find(index);
-            if (it == d->elements.end()) return ctx->createBoolean(true);
-            if (!it->second.configurable) return ctx->createBoolean(false);
-            d->elements.erase(it);
+            const Property* p = d->findElement(index);
+            if (p == nullptr) return ctx->createBoolean(true);
+            if (!p->configurable) return ctx->createBoolean(false);
+            d->eraseElement(index);
             return ctx->createBoolean(true);
         }
     }
@@ -293,22 +385,22 @@ Value* ArrayType::defineProperty(IContext* ctx, Value* self, Value* key,
                 return ctx->createBoolean(false);
             }
             if (newLen < d->length_) {
-                // 从高到低删除；不可配置索引阻断截断。
+                // 删除 ≥ newLen 的可配置索引；不可配置索引阻断截断。
                 uint32_t blocked = 0;
                 bool hasBlocked = false;
-                for (auto it = d->elements.begin(); it != d->elements.end();) {
-                    if (it->first >= newLen) {
-                        if (!it->second.configurable) {
-                            if (!hasBlocked || it->first > blocked) {
-                                blocked = it->first;
-                                hasBlocked = true;
-                            }
-                            ++it;
-                        } else {
-                            it = d->elements.erase(it);
+                std::vector<uint32_t> indices;
+                d->collectElementIndices(indices);
+                for (uint32_t index : indices) {
+                    if (index < newLen) continue;
+                    const Property* p = d->findElement(index);
+                    if (p == nullptr) continue;
+                    if (!p->configurable) {
+                        if (!hasBlocked || index > blocked) {
+                            blocked = index;
+                            hasBlocked = true;
                         }
                     } else {
-                        ++it;
+                        d->eraseElement(index);
                     }
                 }
                 if (hasBlocked) {
@@ -329,19 +421,19 @@ Value* ArrayType::defineProperty(IContext* ctx, Value* self, Value* key,
             if (storedValue == ctx->oomValue()) return storedValue;
             Property desc{storedValue, writable, enumerable, configurable, nullptr,
                           nullptr};
-            auto it = d->elements.find(index);
-            if (it != d->elements.end()) {
-                if (!isCompatiblePropertyDescriptor(it->second, desc)) {
+            Property* existing = d->findElementMutable(index);
+            if (existing != nullptr) {
+                if (!isCompatiblePropertyDescriptor(*existing, desc)) {
                     return ctx->createBoolean(false);
                 }
-                it->second = desc;
+                *existing = desc;
             } else {
                 if (!d->extensible) return ctx->createBoolean(false);
                 // 超出当前长度且 length 不可写：无法隐式扩展长度（§10.4.2.1）。
                 if (index >= d->length_ && !d->lengthWritable) {
                     return ctx->createBoolean(false);
                 }
-                d->elements.emplace(index, desc);
+                d->putElement(index, desc);
             }
             if (index + 1 > d->length_) d->length_ = index + 1;
             return ctx->createBoolean(true);
@@ -370,18 +462,18 @@ Value* ArrayType::defineAccessor(IContext* ctx, Value* self, Value* key, Value* 
             if (s == ctx->oomValue()) return s;
             pinSetter.reset(s);
             Property desc{nullptr, false, enumerable, configurable, g, s, true};
-            auto it = d->elements.find(index);
-            if (it != d->elements.end()) {
-                if (!isCompatiblePropertyDescriptor(it->second, desc)) {
+            Property* existing = d->findElementMutable(index);
+            if (existing != nullptr) {
+                if (!isCompatiblePropertyDescriptor(*existing, desc)) {
                     return ctx->createBoolean(false);
                 }
-                it->second = desc;
+                *existing = desc;
             } else {
                 if (!d->extensible) return ctx->createBoolean(false);
                 if (index >= d->length_ && !d->lengthWritable) {
                     return ctx->createBoolean(false);
                 }
-                d->elements.emplace(index, desc);
+                d->putElement(index, desc);
             }
             if (index + 1 > d->length_) d->length_ = index + 1;
             return ctx->createBoolean(true);

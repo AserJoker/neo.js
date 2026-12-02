@@ -690,6 +690,12 @@ Value* Context::createEphemeralBigInt(const neo::bigint::BigInt& value) {
 }
 
 IData* Context::internStringData(std::string_view s) {
+    // 只驻留短串：池查找/插入要哈希整串，长串（如拼接产物）每次驻留都是
+    // O(n) 哈希，且去重收益极低。字符串相等按内容比较，不驻留不影响语义。
+    constexpr std::size_t kMaxInternLength = 64;
+    if (s.size() > kMaxInternLength) {
+        return gc_->allocData<StringData>(s);
+    }
     auto it = stringPool_.find(s);
     if (it != stringPool_.end()) return it->second;
     return gc_->allocData<StringData>(s, &stringPool_);

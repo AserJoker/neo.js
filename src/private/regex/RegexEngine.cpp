@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <utility>
 
@@ -121,8 +122,25 @@ MatchResult RegexEngine::exec(const Program& program, const Subject& subject,
     // regular 子集走线性 Pike VM，避免灾难性回溯；反向引用/前后瞻仍由
     // 回溯 VM 执行（受 stepLimit 预算保护）。
     if (supportsPikeVM(program)) {
+        // Pike VM 是 O(输入长度 × 程序规模) 的线性模拟，固定预算会在合法的大
+        // 输入上误判为灾难性回溯。这里把预算下限抬到与输入长度成正比，仍由
+        // host_.shouldAbort 提供外部取消；stepLimit==0 表示不限，保持原样。
+        ExecOptions pikeOptions = options;
+        if (pikeOptions.stepLimit != 0) {
+            const std::uint64_t perState =
+                static_cast<std::uint64_t>(program.instructions.size()) + 1;
+            const std::uint64_t length =
+                static_cast<std::uint64_t>(subject.size());
+            const std::uint64_t linear =
+                length > std::numeric_limits<std::uint64_t>::max() / perState / 2
+                    ? std::numeric_limits<std::uint64_t>::max()
+                    : length * perState * 2;
+            if (linear > pikeOptions.stepLimit) {
+                pikeOptions.stepLimit = linear;
+            }
+        }
         RegexPikeVM vm(program, subject, host_);
-        return vm.exec(options);
+        return vm.exec(pikeOptions);
     }
     RegexVM vm(program, subject, host_);
     return vm.exec(options);

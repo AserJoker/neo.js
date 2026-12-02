@@ -536,7 +536,7 @@ Value* iterateArrayLike(IContext* ctx, Value* obj, uint32_t len, bool skipHoles,
         if (detail::isErrorValue(proto)) return proto;
         if (proto != nullptr &&
             !(proto->type()->kind() == TypeKind::Array &&
-              static_cast<ArrayData*>(proto->data())->elements.empty())) {
+              !static_cast<ArrayData*>(proto->data())->hasAnyElement())) {
             fastArray = false;
         }
     }

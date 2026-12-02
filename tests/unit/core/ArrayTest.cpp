@@ -299,7 +299,8 @@ TEST(ArrayTest, SmallArrayStoresElements) {
                          ctx->createNumber(static_cast<double>(i)));
     }
     EXPECT_EQ(dataOf(arr)->length(), kArrayDenseLimit);
-    EXPECT_EQ(dataOf(arr)->elements.size(), kArrayDenseLimit);
+    EXPECT_EQ(dataOf(arr)->elementCount(), kArrayDenseLimit);
+    EXPECT_FALSE(dataOf(arr)->isSparse());
 }
 
 TEST(ArrayTest, LargeIndexExtendsLength) {
@@ -328,7 +329,7 @@ TEST(ArrayTest, TruncateToZeroDropsElements) {
     ctx->setProperty(arr, "100", ctx->createNumber(1));
     ctx->setProperty(arr, "length", ctx->createNumber(0));
     EXPECT_EQ(dataOf(arr)->length(), 0u);
-    EXPECT_TRUE(dataOf(arr)->elements.empty());
+    EXPECT_FALSE(dataOf(arr)->hasAnyElement());
 }
 
 TEST(ArrayTest, LargeLengthIsStored) {
