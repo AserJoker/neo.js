@@ -26,11 +26,10 @@ XID_Start/XID_Continue）。可选方案：
   当前 `NEO_ENABLE_ICU` 默认 OFF，前端必须无 ICU 可用。
 - 生成表是**版本固定**的：Unicode 升级时重新生成，运行时零依赖、零初始化。
 
-表数据来自 **Unicode 15.1.0**（ES2024 对应版本）的
-`DerivedCoreProperties.txt`：
+表数据来自 **Unicode 17.0.0** 的 `DerivedCoreProperties.txt`：
 
-- `ID_Start`：660 个区间；
-- `ID_Continue`：769 个区间。
+- `ID_Start`：684 个区间；
+- `ID_Continue`：799 个区间。
 
 排序区间数组 + 二分查找；ASCII 走常量快速路径。两个表合计约 14KB。
 
@@ -55,7 +54,7 @@ IdentifierPart   = ID_Continue | $ | _ | ZWNJ | ZWJ
 ```
 
 - `$`（U+0024）、`_`（U+005F）不在 ID_Start 中，由 `isIdentifierStart` 补；
-- ZWNJ（U+200C）/ ZWJ（U+200D）在 Unicode 15.1 的 `ID_Continue` 中已包含
+- ZWNJ（U+200C）/ ZWJ（U+200D）在 Unicode 17.0 的 `ID_Continue` 中已包含
   （Cf），`isIdentifierContinue` 仍显式判断以自描述 ECMAScript 规则；
 - `\uXXXX` / `\u{...}` 转义后的码点由词法器重新走这些谓词；
 - 不做 NFKC 归一化（ECMAScript 标识符不做 normalization）。

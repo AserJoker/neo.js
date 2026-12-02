@@ -226,7 +226,7 @@ Match
 
 **R3 实现**：
 
-- `tools/gen_unicode_regex_tables.py` 从 Unicode 15.1.0 的 `UnicodeData.txt`、
+- `tools/gen_unicode_regex_tables.py` 从 Unicode 17.0.0 的 `UnicodeData.txt`、
   `Scripts.txt`、`ScriptExtensions.txt`、`PropList.txt`、
   `DerivedCoreProperties.txt`、`emoji-data.txt`、`PropertyValueAliases.txt`、
   `CaseFolding.txt` 生成 `RegexUnicodeTables.inc`（排序区间 + 属性名索引）。

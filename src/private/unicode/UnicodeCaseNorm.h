@@ -4,7 +4,7 @@
 // 并实现 Final_Sigma 条件映射（依赖 Cased / Case_Ignorable）。
 // 归一化：NFC / NFD / NFKC / NFKD（UAX #15），含 Hangul 算法分解/组合。
 //
-// 数据表由 tools/gen_unicode_case_norm_tables.py 从 Unicode 15.1.0 UCD 生成，
+// 数据表由 tools/gen_unicode_case_norm_tables.py 从 Unicode 17.0.0 UCD 生成，
 // 运行时不依赖 ICU。
 //
 // 关联 ADR: 053（Unicode 分类）

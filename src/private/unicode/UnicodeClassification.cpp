@@ -17,7 +17,7 @@ struct CodePointRange {
     uint32_t last;
 };
 
-// 由 tools/gen_unicode_id_tables.py 生成（Unicode 15.1.0）。
+// 由 tools/gen_unicode_id_tables.py 生成（Unicode 17.0.0）。
 #include "unicode/UnicodeTables.inc"
 
 bool inRanges(const CodePointRange* ranges, size_t count, uint32_t cp) {

@@ -5,7 +5,7 @@
 //   - ECMAScript IdentifierStart/Part（ID_* 加上 $、_、ZWNJ、ZWJ）
 //   - WhiteSpace / LineTerminator（ECMAScript 词法空白与行终止符）
 //
-// ID 表由 tools/gen_unicode_id_tables.py 从 Unicode 15.1.0
+// ID 表由 tools/gen_unicode_id_tables.py 从 Unicode 17.0.0
 // DerivedCoreProperties.txt 生成，运行时不依赖 ICU。
 //
 // 关联 ADR: 052（前端源流）、053（Unicode 分类）
@@ -17,7 +17,7 @@
 
 namespace neo::unicode {
 
-// Unicode ID_Start / ID_Continue（不含 $、_；Unicode 15.1 的 ID_Continue
+// Unicode ID_Start / ID_Continue（不含 $、_；Unicode 17.0 的 ID_Continue
 // 已包含 ZWNJ/ZWJ）。
 bool isIdStart(uint32_t cp);
 bool isIdContinue(uint32_t cp);

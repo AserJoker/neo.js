@@ -43,7 +43,7 @@ struct UnicodeRange {
     uint32_t last;
 };
 
-// 由 tools/gen_unicode_case_norm_tables.py 生成（Unicode 15.1.0）。
+// 由 tools/gen_unicode_case_norm_tables.py 生成（Unicode 17.0.0）。
 #include "unicode/UnicodeCaseNormTables.inc"
 
 template <typename T, size_t N>

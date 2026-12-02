@@ -891,4 +891,9 @@ TEST(RegexVMTest, VModePropertyOfStringsRejectsPAndUMode) {
     // u 模式下不是合法属性名。
     auto unicode = f.compile("\\p{Emoji_Keycap_Sequence}", "u");
     EXPECT_FALSE(unicode.ok());
+    // 含字符串的字符类不允许取反。
+    auto negatedClass = f.compile("[^\\p{Basic_Emoji}]", "v");
+    EXPECT_FALSE(negatedClass.ok());
+    auto negatedString = f.compile("[^\\q{ab}]", "v");
+    EXPECT_FALSE(negatedString.ok());
 }

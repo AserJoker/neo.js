@@ -164,8 +164,11 @@ void RegexCompiler::compileCharacterClass(const CharacterClass& node) {
     collectClassSet(node, set);
     if (failed_) return;
     normalize(set.ranges);
-    // 取反是「字符全集」上的补集：多码点字符串不参与补集。
-    if (node.negated) set.strings.clear();
+    // 取反是「字符全集」上的补集：含多码点字符串的类不能取反。
+    if (node.negated && !set.strings.empty()) {
+        error(node.offset, "Invalid character class");
+        return;
+    }
     emitClassSet(std::move(set), node.negated);
 }
 
@@ -312,6 +315,10 @@ void RegexCompiler::collectClassSet(const CharacterClass& node,
                 collectClassSet(*item.nested, nested);
                 if (failed_) return;
                 if (item.nested->negated) {
+                    if (!nested.strings.empty()) {
+                        error(item.offset, "Invalid character class");
+                        return;
+                    }
                     appendComplement(out.ranges, std::move(nested.ranges));
                 } else {
                     out.ranges.insert(out.ranges.end(), nested.ranges.begin(),

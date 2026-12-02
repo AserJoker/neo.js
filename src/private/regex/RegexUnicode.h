@@ -1,6 +1,6 @@
 // RegexUnicode.h - 正则引擎的 Unicode 属性与简单大小写折叠（ADR-062 R3）
 //
-// 数据由 tools/gen_unicode_regex_tables.py 从 Unicode 15.1.0 UCD 生成，
+// 数据由 tools/gen_unicode_regex_tables.py 从 Unicode 17.0.0 UCD 生成，
 // 零运行时依赖。属性名解析遵循 ECMAScript 的 \p{...} 语法：
 //   - 单独值：General_Category 值别名或 binary property 名；
 //   - property=value：General_Category/gc、Script/sc、Script_Extensions/scx。
