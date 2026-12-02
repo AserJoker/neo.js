@@ -16,6 +16,8 @@ namespace {
 
 constexpr std::size_t kPropertyCount =
     sizeof(kProperties) / sizeof(kProperties[0]);
+constexpr std::size_t kPropertyAliasCount =
+    sizeof(kPropertyAliases) / sizeof(kPropertyAliases[0]);
 constexpr std::size_t kStringPropertyCount =
     sizeof(kStringProperties) / sizeof(kStringProperties[0]);
 constexpr std::size_t kSimpleFoldCount =
@@ -28,6 +30,16 @@ const PropertyEntry* findEntry(std::string_view name) {
         if (name == kProperties[i].name) return &kProperties[i];
     }
     return nullptr;
+}
+
+// binary property 短名（AHex 等）映射到长名；无别名时原样返回。
+std::string_view canonicalPropertyName(std::string_view name) {
+    for (std::size_t i = 0; i < kPropertyAliasCount; ++i) {
+        if (name == kPropertyAliases[i].alias) {
+            return kPropertyAliases[i].canonical;
+        }
+    }
+    return name;
 }
 
 // ECMAScript 允许的 binary property 白名单（ES2024 Table 67）。
@@ -76,6 +88,11 @@ std::string prefixed(std::string_view prefix, std::string_view value) {
 
 bool resolveUnicodeProperty(std::string_view name, UnicodeProperty& out) {
     if (isAllowedBinaryProperty(name) && lookup(name, out)) return true;
+    const std::string_view canonical = canonicalPropertyName(name);
+    if (canonical != name && isAllowedBinaryProperty(canonical) &&
+        lookup(canonical, out)) {
+        return true;
+    }
     return lookup(prefixed("gc:", name), out);
 }
 

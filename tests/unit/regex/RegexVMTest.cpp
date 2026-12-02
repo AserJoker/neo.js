@@ -897,3 +897,32 @@ TEST(RegexVMTest, VModePropertyOfStringsRejectsPAndUMode) {
     auto negatedString = f.compile("[^\\q{ab}]", "v");
     EXPECT_FALSE(negatedString.ok());
 }
+
+TEST(RegexVMTest, BinaryPropertyAliases) {
+    Fixture f;
+    // AHex 是 ASCII_Hex_Digit 的短名。
+    auto hex = f.compile("^\\p{AHex}+$", "u");
+    expectMatch(f.exec(hex, "0aF"), 0, 3);
+    EXPECT_FALSE(f.exec(hex, "g").matched());
+    // Alpha 是 Alphabetic 的短名。
+    auto alpha = f.compile("^\\p{Alpha}$", "u");
+    expectMatch(f.execUtf16(alpha, u"\u00E9"), 0, 1);
+    EXPECT_FALSE(f.exec(alpha, "1").matched());
+    // Bidi_M / CWKCF 分别来自 UnicodeData 字段与 DerivedNormalizationProps。
+    auto mirrored = f.compile("^\\p{Bidi_M}$", "u");
+    expectMatch(f.exec(mirrored, "("), 0, 1);
+    EXPECT_FALSE(f.exec(mirrored, "A").matched());
+    auto nfkcCf = f.compile("^\\p{CWKCF}$", "u");
+    expectMatch(f.exec(nfkcCf, "A"), 0, 1);
+    EXPECT_FALSE(f.exec(nfkcCf, "a").matched());
+    // LC / Cased_Letter 是 Lu|Ll|Lt 的并集。
+    auto cased = f.compile("^\\p{LC}$", "u");
+    expectMatch(f.exec(cased, "A"), 0, 1);
+    expectMatch(f.execUtf16(cased, u"\u01C5"), 0, 1);  // Lt
+    EXPECT_FALSE(f.exec(cased, "1").matched());
+    auto casedLong = f.compile("^\\p{Cased_Letter}$", "u");
+    expectMatch(f.exec(casedLong, "a"), 0, 1);
+    // 非白名单属性即使有别名也不接受。
+    auto other = f.compile("\\p{OAlpha}", "u");
+    EXPECT_FALSE(other.ok());
+}

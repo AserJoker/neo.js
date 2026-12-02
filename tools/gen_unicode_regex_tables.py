@@ -6,8 +6,8 @@ Usage:
 
 <ucd-dir> must contain Unicode 17.0.0 files:
     UnicodeData.txt, Scripts.txt, ScriptExtensions.txt, PropList.txt,
-    DerivedCoreProperties.txt, PropertyValueAliases.txt, CaseFolding.txt,
-    emoji/emoji-data.txt
+    DerivedCoreProperties.txt, PropertyValueAliases.txt, PropertyAliases.txt,
+    CaseFolding.txt, emoji/emoji-data.txt
 
 The generated table is pinned to the Unicode version of the input files.
 """
@@ -104,6 +104,20 @@ def parse_unicode_data(path):
     return categories, normalize(assigned)
 
 
+def parse_bidi_mirrored(path):
+    """Bidi_Mirrored is UnicodeData field 9 (Bidi_Mirrored = Y)."""
+    mirrored = []
+    with open(path, encoding="utf-8") as source:
+        for raw in source:
+            fields = raw.rstrip("\n").split(";")
+            if len(fields) < 10:
+                continue
+            if fields[9] == "Y":
+                cp = int(fields[0], 16)
+                mirrored.append((cp, cp))
+    return normalize(mirrored)
+
+
 def parse_aliases(path):
     gc_aliases = {}
     sc_aliases = {}
@@ -125,6 +139,23 @@ def parse_aliases(path):
                 names = [part for part in fields[1:] if part]
                 sc_aliases.setdefault(canonical, set()).update(names)
     return gc_aliases, sc_aliases
+
+
+def parse_property_aliases(path):
+    """Return {long name: [alias, ...]} from PropertyAliases.txt."""
+    aliases = {}
+    with open(path, encoding="utf-8") as source:
+        for raw in source:
+            line = raw.split("#", 1)[0].strip()
+            if not line:
+                continue
+            fields = [part.strip() for part in line.split(";")]
+            if len(fields) < 2 or not fields[1]:
+                continue
+            canonical = fields[1]
+            names = [part for part in fields if part]
+            aliases.setdefault(canonical, set()).update(names)
+    return aliases
 
 
 def parse_properties(path):
@@ -192,6 +223,8 @@ def main():
     overrides = parse_script_extensions(
         os.path.join(ucd, "ScriptExtensions.txt"))
     folds = parse_case_folding(os.path.join(ucd, "CaseFolding.txt"))
+    property_aliases = parse_property_aliases(
+        os.path.join(ucd, "PropertyAliases.txt"))
 
     binary = {}
     binary.update(parse_properties(os.path.join(ucd, "PropList.txt")))
@@ -199,12 +232,20 @@ def main():
         os.path.join(ucd, "DerivedCoreProperties.txt")))
     binary.update(parse_properties(
         os.path.join(ucd, "emoji", "emoji-data.txt")))
+    binary.update(parse_properties(
+        os.path.join(ucd, "DerivedNormalizationProps.txt")))
+    binary["Bidi_Mirrored"] = parse_bidi_mirrored(
+        os.path.join(ucd, "UnicodeData.txt"))
 
     # General_Category: subcategories + one-letter groups + Cn.
     gc_tables = {}
     for category, ranges in categories.items():
         gc_tables[category] = normalize(ranges)
     gc_tables["Cn"] = complement(assigned)
+    # Cased_Letter (LC) is a union of Lu, Ll and Lt.
+    gc_tables["LC"] = normalize(
+        categories.get("Lu", []) + categories.get("Ll", []) +
+        categories.get("Lt", []))
     for group in ("L", "M", "N", "P", "S", "Z", "C"):
         merged = []
         for category, ranges in categories.items():
@@ -289,6 +330,19 @@ def main():
         for name, identifier in entries:
             out.write(f'    {{"{name}", {identifier}, '
                       f"sizeof({identifier}) / sizeof(CodePointRange)}},\n")
+        out.write("};\n\n")
+
+        # Binary property aliases (e.g. AHex -> ASCII_Hex_Digit).
+        out.write("struct PropertyAlias {\n")
+        out.write("    const char* alias;\n")
+        out.write("    const char* canonical;\n")
+        out.write("};\n\n")
+        out.write("constexpr PropertyAlias kPropertyAliases[] = {\n")
+        for name in sorted(binary):
+            for alias in sorted(property_aliases.get(name, ())):
+                if alias == name:
+                    continue
+                out.write(f'    {{"{alias}", "{name}"}},\n')
         out.write("};\n\n")
 
         # Simple case folding: canonical C+S mapping.
