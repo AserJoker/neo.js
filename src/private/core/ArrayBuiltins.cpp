@@ -521,6 +521,7 @@ Value* arraySpeciesCreate(IContext* ctx, Value* original, double length) {
     Value* arrayCtor = ctx->global()->lookup("Array");
     if (ctor == arrayCtor) return arrayCreateLength(ctx, length);
     Value* len = ctx->createNumber(length);
+    PinGuard pinLen(len);
     return ctx->construct(ctor, 1, &len);
 }
 

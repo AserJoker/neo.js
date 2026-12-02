@@ -3719,6 +3719,7 @@ Value* Context::createCoroutine(Value* target, Value* receiver, size_t argc, Val
 
     Value* co = createTracked(getCoroutineType(), d, bindName);
     if (co == oomValue_) return co;
+    PinGuard pinCo(co);
     // 实例原型取 target.prototype（OrdinaryCreateFromConstructor 语义）：
     // 生成器函数的 fn.prototype 已挂到 %GeneratorPrototype% 下；
     // 取不到对象原型时回退 Object.prototype。

@@ -1284,6 +1284,9 @@ Value* zipGetIteratorFlattenable(IContext* ctx, Value* obj, Value*& iterator,
 // IteratorCloseAll：按列表逆序关闭；completion 为非空异常时优先保留它。
 Value* zipCloseVector(IContext* ctx, std::vector<Value*>& iters,
                       Value* completion) {
+    // completion 可能是匿名异常值；iteratorClose 会 getProperty/call 触发分配，
+    // 须钉住避免中途被 GC 回收（否则返回的异常值已非 Exception，被当正常值）。
+    PinGuard pinCompletion(completion);
     Value* c = completion;
     for (size_t i = iters.size(); i-- > 0;) {
         c = detail::iteratorClose(ctx, iters[i], c);
@@ -1293,6 +1296,8 @@ Value* zipCloseVector(IContext* ctx, std::vector<Value*>& iters,
 
 // 关闭辅助迭代器持有的所有仍打开的底层迭代器（buffer 中非空项）。
 Value* zipCloseOpen(IContext* ctx, IteratorHelperData* d, Value* completion) {
+    // 同 zipCloseVector：completion 可能是匿名异常值，须跨 iteratorClose 钉住。
+    PinGuard pinCompletion(completion);
     auto* iters = static_cast<ArrayData*>(d->buffer->data());
     auto* nexts = static_cast<ArrayData*>(d->callback->data());
     Value* c = completion;

@@ -1738,8 +1738,10 @@ Value* stringSplit(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
     if (pattern->type()->kind() == TypeKind::Undefined) {
         Value* result = ctx->createArray();
         if (isError(result)) return result;
+        PinGuard pinResult(result);
         Value* item = ctx->createString(*stringData(text));
         if (isError(item)) return item;
+        PinGuard pinItem(item);
         if (isError(ctx->arrayAppend(result, item))) return ctx->oomValue();
         return result;
     }
@@ -1749,6 +1751,7 @@ Value* stringSplit(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
 
     Value* result = ctx->createArray();
     if (isError(result)) return result;
+    PinGuard pinResult(result);
     std::uint32_t count = 0;
     Value* appendErr = nullptr;
     auto append = [&](std::size_t begin, std::size_t end) {
@@ -1759,6 +1762,7 @@ Value* stringSplit(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
             appendErr = item;
             return false;
         }
+        PinGuard pinItem(item);
         if (isError(ctx->arrayAppend(result, item))) {
             appendErr = ctx->oomValue();
             return false;

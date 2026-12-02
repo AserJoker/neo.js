@@ -459,11 +459,13 @@ public:
 
         Value* wrapper = ctx_->createObject();
         if (wrapper == ctx_->oomValue()) return wrapper;
+        PinGuard pinWrapper(wrapper);
         Value* r = ctx_->defineProperty(wrapper, "", value, true, true, true);
         if (detail::isErrorValue(r)) return r;
 
         Value* key = ctx_->createString("");
         if (key == ctx_->oomValue()) return key;
+        PinGuard pinKey(key);
         bool emitted = false;
         if (Value* err = serializeProperty(wrapper, key, emitted)) return err;
         if (!emitted) return ctx_->createUndefined();
