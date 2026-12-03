@@ -89,7 +89,7 @@ Value* get(IContext* ctx, Value* obj, const char* name) {
 double number(Value* value) {
     EXPECT_NE(value, nullptr);
     EXPECT_EQ(value->type()->kind(), TypeKind::Number);
-    return static_cast<NumberData*>(value->data())->value;
+    return neo::core::detail::numberValue(value);
 }
 
 std::string errorText(IContext* ctx, Value* error) {

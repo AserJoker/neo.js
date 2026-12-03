@@ -66,7 +66,7 @@ struct Fixture {
 };
 
 double numberAt(Value* v) {
-    return static_cast<NumberData*>(v->data())->value;
+    return neo::core::detail::numberValue(v);
 }
 
 std::string stringAt(Value* v) {

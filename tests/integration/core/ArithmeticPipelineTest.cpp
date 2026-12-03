@@ -57,7 +57,7 @@ private:
     std::string buffer_;
 };
 
-double numOf(Value* v) { return static_cast<NumberData*>(v->data())->value; }
+double numOf(Value* v) { return neo::core::detail::numberValue(v); }
 const std::string& strOf(Value* v) { return static_cast<StringData*>(v->data())->value; }
 
 // 在 alloc 上 placement new 构造 Scope（与 Context 内部一致的模式）

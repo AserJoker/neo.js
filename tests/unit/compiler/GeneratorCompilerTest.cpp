@@ -98,7 +98,7 @@ Value* callMethod(IContext* ctx, Value* obj, const char* name, size_t argc,
 double number(Value* value) {
     EXPECT_NE(value, nullptr);
     EXPECT_EQ(value->type()->kind(), TypeKind::Number);
-    return static_cast<NumberData*>(value->data())->value;
+    return neo::core::detail::numberValue(value);
 }
 
 bool boolean(IContext* ctx, Value* obj, const char* name) {

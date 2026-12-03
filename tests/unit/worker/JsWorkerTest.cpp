@@ -122,7 +122,7 @@ TEST(JsWorkerTest, PostMessageRoundTripThroughOnMessage) {
 
     ASSERT_NE(value, nullptr);
     ASSERT_EQ(value->type()->kind(), TypeKind::Number);
-    EXPECT_EQ(static_cast<NumberData*>(value->data())->value, 42.0);
+    EXPECT_EQ(neo::core::detail::numberValue(value), 42.0);
 }
 
 TEST(JsWorkerTest, TransfersArrayBufferToWorker) {
@@ -167,7 +167,7 @@ TEST(JsWorkerTest, TransfersArrayBufferToWorker) {
 
     ASSERT_NE(value, nullptr);
     ASSERT_EQ(value->type()->kind(), TypeKind::Number);
-    EXPECT_EQ(static_cast<NumberData*>(value->data())->value, 12.0);
+    EXPECT_EQ(neo::core::detail::numberValue(value), 12.0);
 }
 
 TEST(JsWorkerTest, MessageChannelSameThread) {
@@ -189,7 +189,7 @@ TEST(JsWorkerTest, MessageChannelSameThread) {
     }
     ASSERT_NE(value, nullptr);
     ASSERT_EQ(value->type()->kind(), TypeKind::Number);
-    EXPECT_EQ(static_cast<NumberData*>(value->data())->value, 42.0);
+    EXPECT_EQ(neo::core::detail::numberValue(value), 42.0);
 }
 
 TEST(JsWorkerTest, TransfersMessagePortToWorker) {
@@ -225,7 +225,7 @@ TEST(JsWorkerTest, TransfersMessagePortToWorker) {
     }
     ASSERT_NE(value, nullptr);
     ASSERT_EQ(value->type()->kind(), TypeKind::Number);
-    EXPECT_EQ(static_cast<NumberData*>(value->data())->value, 42.0);
+    EXPECT_EQ(neo::core::detail::numberValue(value), 42.0);
 }
 
 TEST(JsWorkerTest, AddEventListenerOnMessagePort) {
@@ -248,7 +248,7 @@ TEST(JsWorkerTest, AddEventListenerOnMessagePort) {
     }
     ASSERT_NE(value, nullptr);
     ASSERT_EQ(value->type()->kind(), TypeKind::Number);
-    EXPECT_EQ(static_cast<NumberData*>(value->data())->value, 7.0);
+    EXPECT_EQ(neo::core::detail::numberValue(value), 7.0);
 }
 
 TEST(JsWorkerTest, RemoveEventListenerStopsDelivery) {
@@ -301,7 +301,7 @@ TEST(JsWorkerTest, ModuleWorkerScript) {
     }
     ASSERT_NE(value, nullptr);
     ASSERT_EQ(value->type()->kind(), TypeKind::Number);
-    EXPECT_EQ(static_cast<NumberData*>(value->data())->value, 42.0);
+    EXPECT_EQ(neo::core::detail::numberValue(value), 42.0);
 }
 
 TEST(JsWorkerTest, PostMessageRejectsUncloneableValue) {
@@ -362,7 +362,7 @@ TEST(JsWorkerTest, SharesSharedArrayBufferWithWorker) {
     }
     ASSERT_NE(value, nullptr);
     ASSERT_EQ(value->type()->kind(), TypeKind::Number);
-    EXPECT_EQ(static_cast<NumberData*>(value->data())->value, 99.0);
+    EXPECT_EQ(neo::core::detail::numberValue(value), 99.0);
 }
 
 TEST(JsWorkerTest, AtomicsWaitNotifyAcrossThreads) {
@@ -410,7 +410,7 @@ TEST(JsWorkerTest, AtomicsWaitNotifyAcrossThreads) {
     }
     ASSERT_NE(value, nullptr);
     ASSERT_EQ(value->type()->kind(), TypeKind::Number);
-    EXPECT_EQ(static_cast<NumberData*>(value->data())->value, 7.0);
+    EXPECT_EQ(neo::core::detail::numberValue(value), 7.0);
 }
 
 // terminate 必须能中断 worker 中正在执行的字节码（VM 每条指令后检查停止标记）。
@@ -448,7 +448,7 @@ TEST(JsWorkerTest, TerminateStopsBusyLoop) {
     }
     ASSERT_NE(value, nullptr);
     ASSERT_EQ(value->type()->kind(), TypeKind::Number);
-    EXPECT_EQ(static_cast<NumberData*>(value->data())->value, 1.0);
+    EXPECT_EQ(neo::core::detail::numberValue(value), 1.0);
 }
 
 // terminate 必须能唤醒 worker 中无限等待的 Atomics.wait。
@@ -488,5 +488,5 @@ TEST(JsWorkerTest, TerminateStopsInfiniteAtomicsWait) {
     }
     ASSERT_NE(value, nullptr);
     ASSERT_EQ(value->type()->kind(), TypeKind::Number);
-    EXPECT_EQ(static_cast<NumberData*>(value->data())->value, 1.0);
+    EXPECT_EQ(neo::core::detail::numberValue(value), 1.0);
 }

@@ -104,7 +104,7 @@ struct Fixture {
 };
 
 double numberValue(Value* value) {
-    return static_cast<NumberData*>(value->data())->value;
+    return neo::core::detail::numberValue(value);
 }
 
 // 解析 + Sema，返回编译结果。source 必须能通过 Sema。

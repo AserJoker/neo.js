@@ -43,7 +43,7 @@ public:
     void flush() override {}
 };
 
-double numOf(Value* v) { return static_cast<NumberData*>(v->data())->value; }
+double numOf(Value* v) { return neo::core::detail::numberValue(v); }
 const std::string& strOf(Value* v) { return static_cast<StringData*>(v->data())->value; }
 
 Value* globalOf(IContext* ctx, const char* name) { return ctx->global()->lookup(name); }

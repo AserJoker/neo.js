@@ -91,7 +91,7 @@ double numberValue(Value* value) {
     if (value == nullptr || value->type()->kind() != TypeKind::Number) {
         return 0.0;
     }
-    return static_cast<NumberData*>(value->data())->value;
+    return neo::core::detail::numberValue(value);
 }
 
 bool boolValue(Value* value) {
