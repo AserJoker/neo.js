@@ -36,6 +36,24 @@ Value* invalidLength(IContext* ctx) {
     return detail::rangeError(ctx, "Invalid array length");
 }
 
+// 数字键 → 数组索引（不经 ToPropertyKey 字符串化）。
+// 仅接受 [0, 2^32-2] 内的整数；-0 视为 0。
+bool arrayIndexFromNumber(Value* key, uint32_t& index) {
+    if (key->type()->kind() != TypeKind::Number) return false;
+    const double n = detail::numberValue(key);
+    if (!(n >= 0.0) || n > 4294967294.0) return false;
+    if (std::trunc(n) != n) return false;
+    index = static_cast<uint32_t>(n);
+    return true;
+}
+
+// [[Set]] 失败：sloppy 静默返回 RHS，严格抛 TypeError（与 ObjectType::setProperty 一致）。
+Value* setIndexFailed(IContext* ctx, Value* key, Value* value) {
+    if (!ctx->hasFlag("strict")) return value;
+    return detail::typeError(
+        ctx, "Cannot set property '" + detail::valueToString(key) + "'");
+}
+
 }  // namespace
 
 // —— 索引键解析 ——
@@ -335,6 +353,62 @@ Value* ArrayType::getProperty(IContext* ctx, Value* self, Value* key) {
 }
 
 Value* ArrayType::setProperty(IContext* ctx, Value* self, Value* key, Value* value) {
+    // 数字索引快路径：跳过 ToPropertyKey 与 ordinarySet 的原型链递归。
+    // 仅处理「自有可写数据元素」与「原型链无同名属性时新建元素」；
+    // 访问器、不可写、继承属性、Proxy 原语一律回退通用路径。
+    uint32_t index = 0;
+    if (arrayIndexFromNumber(key, index)) {
+        PinGuard pinValue(value);
+        auto* d = static_cast<ArrayData*>(self->data());
+        Property* existing = d->findElementMutable(index);
+        if (existing != nullptr) {
+            if (isAccessorDescriptor(*existing)) {
+                return getObjectType()->setProperty(ctx, self, key, value);
+            }
+            if (!existing->writable) return setIndexFailed(ctx, key, value);
+            Value* stored = ctx->copyForStorage(value);
+            if (stored == ctx->oomValue()) return stored;
+            existing->value = stored;
+            return value;
+        }
+
+        // 无自有元素：原型链若有同名属性（含访问器）则回退通用路径。
+        PropertyKey pk;
+        pk.name = std::to_string(index);
+        Value* proto = getPrototype(ctx, self);
+        if (detail::isErrorValue(proto)) return proto;
+        bool inherited = false;
+        while (proto != nullptr && detail::isObjectKind(proto->type()->kind())) {
+            if (proto->type()->kind() == TypeKind::Proxy) {
+                inherited = true;  // trap 可能提供任意索引，保守回退
+                break;
+            }
+            Property desc;
+            bool exists = false;
+            if (Value* err = proto->type()->getOwnProperty(ctx, proto, pk, exists,
+                                                           desc)) {
+                return err;
+            }
+            if (exists) {
+                inherited = true;
+                break;
+            }
+            Value* next = proto->type()->getPrototype(ctx, proto);
+            if (detail::isErrorValue(next)) return next;
+            proto = next;
+        }
+        if (inherited) return getObjectType()->setProperty(ctx, self, key, value);
+
+        if (!d->extensible) return setIndexFailed(ctx, key, value);
+        if (index >= d->length_ && !d->lengthWritable) {
+            return setIndexFailed(ctx, key, value);
+        }
+        Value* stored = ctx->copyForStorage(value);
+        if (stored == ctx->oomValue()) return stored;
+        d->putElement(index, Property{stored, true, true, true, nullptr, nullptr});
+        if (index + 1 > d->length_) d->length_ = index + 1;
+        return value;
+    }
     return getObjectType()->setProperty(ctx, self, key, value);
 }
 
