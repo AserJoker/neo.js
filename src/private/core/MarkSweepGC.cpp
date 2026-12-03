@@ -34,6 +34,14 @@ NEO_PERF_SLOT(gc_collect);
 NEO_PERF_SLOT(gc_snapshot);
 NEO_PERF_SLOT(gc_mark);
 NEO_PERF_SLOT(gc_sweep);
+// collect 后的堆规模快照（probe-only，每次 collect 一次）。
+NEO_PERF_SLOT(gc_live_values);
+NEO_PERF_SLOT(gc_count_threshold);
+NEO_PERF_SLOT(gc_allocated_total);
+NEO_PERF_SLOT(gc_collected_total);
+NEO_PERF_SLOT(gc_auto_collect);
+NEO_PERF_SLOT(gc_max_values);
+NEO_PERF_SLOT(gc_adopted_total);
 
 namespace {
 
@@ -156,6 +164,7 @@ bool MarkSweepGC::maybeCollect() {
     }
     if (values_.size() >= countThreshold_) need = true;
     if (need) {
+        NEO_PERF_COUNT(gc_auto_collect);
         collect();
         return true;
     }
@@ -354,6 +363,12 @@ void MarkSweepGC::collect() {
     if (target > countThreshold_) countThreshold_ = target;
 
     stats_.collectedValues = collectedCount_;
+    NEO_PERF_GAUGE(gc_live_values, values_.size());
+    NEO_PERF_GAUGE(gc_count_threshold, countThreshold_);
+    NEO_PERF_GAUGE(gc_allocated_total, stats_.valueAllocations);
+    NEO_PERF_GAUGE(gc_collected_total, collectedCount_);
+    NEO_PERF_GAUGE(gc_max_values, stats_.maxValueCount);
+    NEO_PERF_GAUGE(gc_adopted_total, stats_.adoptedValues);
     const auto collectEnd = std::chrono::steady_clock::now();
     stats_.collectNanos += static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(collectEnd -
