@@ -329,6 +329,13 @@ struct Code {
         emitU32(addString(std::string(name)));
         return pc;
     }
+    // 标识符 ++/-- 融合：[] → [result]。
+    uint32_t updateLocal(std::string_view name, bool increment, bool postfix) {
+        uint32_t pc = emitOp(OpCode::UpdateLocal);
+        emitU32(addString(std::string(name)));
+        emitU32((increment ? 1u : 0u) | (postfix ? 2u : 0u));
+        return pc;
+    }
 
     uint32_t getProp() { return emitOp(OpCode::GetProp); }
     uint32_t setProp() { return emitOp(OpCode::SetProp); }

@@ -462,11 +462,16 @@ enum class OpCode : uint16_t {
     // u32 名字：[value] → []：脚本全局变量环境写入（SetMutableBinding，仅
     // 更新已存在的 global object 属性）。用于 Annex B.3.3 块级函数同步。
     StoreGlobalVar,
+    // u32 名字, u32 flags：标识符 ++/-- 的融合指令（§13.4.4/§13.4.5）。
+    // 等价于 load; to_numeric; clone; swap; inc/dec; store（后缀）或
+    // load; inc/dec; dup; store（前缀）：[] → [result]。
+    // flags: bit0 = 自增（1）/ 自减（0）；bit1 = 后缀（1）/ 前缀（0）。
+    UpdateLocal,
 };
 
 // 指令总数（分派表大小）。
 inline constexpr size_t kOpCodeCount =
-    static_cast<size_t>(OpCode::StoreGlobalVar) + 1;
+    static_cast<size_t>(OpCode::UpdateLocal) + 1;
 
 // Define 的 flags 位。未置位即 false：
 //   mutable    —— 绑定可被 store 改写（const 为 false）

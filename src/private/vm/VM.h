@@ -214,6 +214,7 @@ private:
     neo::core::Value* opStore();
     neo::core::Value* opStoreVar();
     neo::core::Value* opStoreGlobalVar();
+    neo::core::Value* opUpdateLocal();
     neo::core::Value* opResolveWithRef();
     neo::core::Value* opStoreWithRef();
     neo::core::Value* opLoadWithRef();

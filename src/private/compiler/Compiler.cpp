@@ -3573,28 +3573,11 @@ void Compiler::compileUpdateExpression(
         }
         return;
     }
-    code_->load(name);
-    if (node.prefix) {
-        if (node.op == frontend::UpdateOperator::Increment) {
-            code_->inc();
-        } else {
-            code_->dec();
-        }
-        code_->dup();
-        code_->store(name);
-    } else {
-        // 后缀：快照 ToNumeric(old) 留在栈上作为表达式结果（§13.4.4），
-        // 绑定槽会被 store 原地改写。
-        code_->toNumeric();
-        code_->clone();
-        code_->swap();
-        if (node.op == frontend::UpdateOperator::Increment) {
-            code_->inc();
-        } else {
-            code_->dec();
-        }
-        code_->store(name);
-    }
+    // 标识符 ++/-- 融合为单条指令：load/toNumeric/(clone/swap)/inc/store 的
+    // 逐步语义由 VM 在一条指令内完成，省去中间栈流量与分派。
+    code_->updateLocal(name,
+                       node.op == frontend::UpdateOperator::Increment,
+                       !node.prefix);
 }
 
 // —— 函数 ——

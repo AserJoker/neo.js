@@ -139,6 +139,7 @@ const char* opCodeName(OpCode op) {
         case OpCode::DirectEvalMethodSpread: return "direct_eval_method_spread";
         case OpCode::DirectEvalMethodTail: return "direct_eval_method_tail";
         case OpCode::StoreGlobalVar: return "store_global_var";
+        case OpCode::UpdateLocal: return "update_local";
         case OpCode::StoreWithRefKeep: return "store_with_ref_keep";
         case OpCode::GetProp:       return "get_prop";
         case OpCode::SetProp:       return "set_prop";
@@ -536,6 +537,7 @@ const VM::Handler* VM::handlers() {
         &VM::opDirectEvalMethodSpread,
         &VM::opDirectEvalMethodTail,
         &VM::opStoreGlobalVar,
+        &VM::opUpdateLocal,
     };
     return table;
 }
@@ -1582,6 +1584,53 @@ Value* VM::opStoreGlobalVar() {
 
     Value* result = ctx_->storeGlobalVar(*name, pop());
     if (detail::isErrorValue(result)) return fail(result);
+    return nullptr;
+}
+
+// 标识符 ++/-- 融合（§13.4.4/§13.4.5）。与 load/toNumeric/clone/inc/store
+// 序列逐步骤等价：读取快照 → ToNumeric → ±1 → 写回 → 压结果（后缀取
+// ToNumeric(old)，前缀取新值）。
+Value* VM::opUpdateLocal() {
+    const std::vector<uint8_t>& bytes = code_->bytecode;
+    if (bytes.size() - pc_ < 8) {
+        return badBytecode("update_local: truncated operand");
+    }
+    uint32_t nameIndex = readU32(bytes.data() + pc_);
+    uint32_t flags = readU32(bytes.data() + pc_ + 4);
+    pc_ += 8;
+    const std::string* name = stringOperand(nameIndex);
+    if (name == nullptr) {
+        return badBytecode("update_local: name index out of range");
+    }
+    const bool increment = (flags & 1u) != 0;
+    const bool postfix = (flags & 2u) != 0;
+
+    // 绑定槽是活引用：先取快照，避免写回时原地改写正在读取的值。
+    Value* binding = ctx_->load(*name);
+    if (detail::isErrorValue(binding)) return fail(binding);
+    Value* old = ctx_->cloneValueEphemeral(binding);
+    if (old == ctx_->oomValue()) return fail(old);
+    neo::core::PinGuard oldPin(old);
+
+    Value* numeric = detail::toNumericValue(ctx_, old);
+    if (detail::isErrorValue(numeric)) return fail(numeric);
+    neo::core::PinGuard numericPin(numeric);
+
+    Value* one = numeric->type()->kind() == TypeKind::BigInt
+                    ? ctx_->createEphemeralBigInt(neo::bigint::BigInt(1))
+                    : ctx_->createEphemeralNumber(1.0);
+    if (detail::isErrorValue(one)) return fail(one);
+    neo::core::PinGuard onePin(one);
+
+    Value* updated = ctx_->binaryOp(
+        increment ? BinaryOperator::Add : BinaryOperator::Sub, numeric, one);
+    if (detail::isErrorValue(updated)) return fail(updated);
+    if (detail::isInterruptValue(updated)) return updated;
+    neo::core::PinGuard updatedPin(updated);
+
+    Value* stored = ctx_->store(*name, updated);
+    if (detail::isErrorValue(stored)) return fail(stored);
+    push(postfix ? numeric : updated);
     return nullptr;
 }
 
