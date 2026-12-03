@@ -19,6 +19,11 @@ namespace neo::regex {
 NEO_PERF_SLOT(regex_exec);
 NEO_PERF_SLOT(regex_pike_exec);
 NEO_PERF_SLOT(regex_backtrack_exec);
+NEO_PERF_SLOT(regex_compile);
+NEO_PERF_SLOT(regex_compile_cache_hit);
+NEO_PERF_SLOT(regex_compile_miss);
+NEO_PERF_SLOT(regex_parse);
+NEO_PERF_SLOT(regex_codegen);
 
 namespace {
 
@@ -90,12 +95,18 @@ CompileResult compilePattern(std::string_view pattern, Flags flags,
                          "exclusive"}};
     }
 
-    RegexParser parser(pattern, flags, dialect);
-    ParseResult parsed = parser.parse();
+    NEO_PERF_SCOPE(regex_compile);
+    ParseResult parsed;
+    {
+        NEO_PERF_SCOPE(regex_parse);
+        RegexParser parser(pattern, flags, dialect);
+        parsed = parser.parse();
+    }
     if (!parsed.ok()) {
         return CompileResult{nullptr, std::move(parsed.error)};
     }
 
+    NEO_PERF_SCOPE(regex_codegen);
     RegexCompiler compiler;
     return compiler.compile(parsed, pattern, flags, dialect);
 }
@@ -113,10 +124,12 @@ CompileResult RegexEngine::compile(std::string_view pattern, Flags flags,
     const CacheKey key = makeKey(pattern, flags, dialect);
     auto it = cache_.find(key);
     if (it != cache_.end()) {
+        NEO_PERF_COUNT(regex_compile_cache_hit);
         lru_.splice(lru_.begin(), lru_, it->second.order);
         return CompileResult{it->second.program, std::nullopt};
     }
 
+    NEO_PERF_COUNT(regex_compile_miss);
     CompileResult result = compilePattern(pattern, flags, dialect);
     if (result.ok()) remember(key, result.program);
     return result;

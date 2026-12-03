@@ -14,6 +14,7 @@
 
 #include "core/Context.h"
 #include "core/FatalExit.h"
+#include "infra/PerfProbe.h"
 #include "core/ArrayBuiltins.h"
 #include "core/JSONBuiltins.h"
 #include "core/AsyncGeneratorBuiltins.h"
@@ -104,6 +105,8 @@
 #include <unordered_set>
 
 namespace neo::core {
+
+NEO_PERF_SLOT(scope_push);
 
 Context::Context(infra::IAllocator* alloc, infra::Console* console,
                  infra::IClock* clock, const NJS_IntlBackend* intl)
@@ -475,6 +478,7 @@ Context::~Context() {
 }
 
 Scope* Context::pushNewScope(Scope* parent) {
+    NEO_PERF_COUNT(scope_push);
     void* p = alloc_->alloc(sizeof(Scope));
     if (p == nullptr) return nullptr;
     Scope* s = new (p) Scope(parent, alloc_, this);

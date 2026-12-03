@@ -24,12 +24,22 @@
 
 #include <cassert>
 #include <cstdio>
+#include <optional>
 #include <string>
 #include <utility>
 
 namespace neo::vm {
 
 NEO_PERF_SLOT(vm_instructions);
+NEO_PERF_SLOT(vm_run);
+
+#if defined(NEO_PERF_PROBE)
+namespace {
+// JS 函数调用会新建 VM 并嵌套进入 execute()；只在最外层计时，
+// 避免嵌套累加把 vm_run 放大成「包含子调用」的 inclusive 时间。
+thread_local int g_vmRunDepth = 0;
+}  // namespace
+#endif
 
 namespace detail = neo::core::detail;
 
@@ -839,6 +849,26 @@ Value* VM::run(uint32_t entryPc) {
 }
 
 Value* VM::execute() {
+#if defined(NEO_PERF_PROBE)
+    const bool perfRoot = g_vmRunDepth == 0;
+    ++g_vmRunDepth;
+    struct VmRunDepthGuard {
+        ~VmRunDepthGuard() { --g_vmRunDepth; }
+    } depthGuard;
+    std::optional<::neo::infra::PerfScope> perfScope;
+    if (perfRoot) perfScope.emplace(&neo_perf_slot_vm_run);
+    // 指令计数在热循环里用局部变量累加，退出时一次性提交，
+    // 避免每条指令一次原子加把测量本身放大成主要开销。
+    uint64_t localInstructions = 0;
+    struct InstructionCountGuard {
+        uint64_t& count;
+        ~InstructionCountGuard() {
+            if (count != 0) {
+                ::neo::infra::perfCount(&neo_perf_slot_vm_instructions, count);
+            }
+        }
+    } instructionCountGuard{localInstructions};
+#endif
     const std::vector<uint8_t>& bytes = code_->bytecode;
     if (pc_ > bytes.size()) {
         return badBytecode("run: entry pc out of range");
@@ -861,7 +891,9 @@ Value* VM::execute() {
             return badBytecode("truncated opcode");
         }
         uint16_t op = readU16(bytes.data() + pc_);
-        NEO_PERF_COUNT(vm_instructions);
+#if defined(NEO_PERF_PROBE)
+        ++localInstructions;
+#endif
         if (op >= kOpCodeCount) {
             return badBytecode("unknown opcode");
         }

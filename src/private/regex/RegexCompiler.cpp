@@ -2,6 +2,8 @@
 
 #include "regex/RegexCompiler.h"
 
+#include "infra/PerfProbe.h"
+
 #include <algorithm>
 #include <cstdint>
 #include <functional>
@@ -12,6 +14,9 @@
 #include <vector>
 
 namespace neo::regex {
+
+NEO_PERF_SLOT(regex_property_resolve);
+NEO_PERF_SLOT(regex_property_ranges);
 
 namespace {
 
@@ -640,12 +645,18 @@ void RegexCompiler::appendProperty(CharClassTable& table,
 
 bool RegexCompiler::resolveProperty(std::string_view name,
                                     UnicodeProperty& property) {
+    NEO_PERF_SCOPE(regex_property_resolve);
     const std::size_t equals = name.find('=');
-    if (equals == std::string_view::npos) {
-        return resolveUnicodeProperty(name, property);
+    const bool ok =
+        equals == std::string_view::npos
+            ? resolveUnicodeProperty(name, property)
+            : resolveUnicodeProperty(name.substr(0, equals),
+                                     name.substr(equals + 1), property);
+    if (ok) {
+        NEO_PERF_GAUGE(regex_property_ranges,
+                       static_cast<std::uint64_t>(property.count));
     }
-    return resolveUnicodeProperty(name.substr(0, equals),
-                                  name.substr(equals + 1), property);
+    return ok;
 }
 
 bool RegexCompiler::collectCaptureRange(const Node& node, std::uint32_t& lo,
