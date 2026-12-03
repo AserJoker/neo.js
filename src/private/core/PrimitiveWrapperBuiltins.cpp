@@ -103,7 +103,7 @@ Value* stringRaw(IContext* ctx, Value* /*self*/, size_t argc, Value* argv[]) {
     if (detail::isErrorValue(lengthValue)) return lengthValue;
     Value* lengthNumber = detail::toNumberValue(ctx, lengthValue);
     if (detail::isErrorValue(lengthNumber)) return lengthNumber;
-    double length = static_cast<NumberData*>(lengthNumber->data())->value;
+    double length = detail::numberValue(lengthNumber);
     if (std::isnan(length) || length <= 0.0) return ctx->createString("");
     if (length > 4294967295.0) length = 4294967295.0;
     const uint32_t count = static_cast<uint32_t>(length);

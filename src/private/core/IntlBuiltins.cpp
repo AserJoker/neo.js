@@ -225,7 +225,7 @@ Value* optionInt(IContext* ctx, Value* options, const char* name, int min, int m
     }
     Value* number = detail::toNumberValue(ctx, value);
     if (detail::isErrorValue(number)) return number;
-    const double n = static_cast<NumberData*>(number->data())->value;
+    const double n = detail::numberValue(number);
     if (!std::isfinite(n) || std::trunc(n) != n || n < static_cast<double>(min) ||
         n > static_cast<double>(max)) {
         return detail::rangeError(ctx, std::string("Invalid value for option ") + name);
@@ -480,7 +480,7 @@ Value* numberFormatFormat(IContext* ctx, Value* self, size_t argc, Value* argv[]
     if (detail::isErrorValue(number)) return number;
 
     std::vector<NJS_IntlPart> parts;
-    if (Value* err = formatParts(ctx, d, static_cast<NumberData*>(number->data())->value,
+    if (Value* err = formatParts(ctx, d, detail::numberValue(number),
                                  parts)) {
         return err;
     }
@@ -525,7 +525,7 @@ Value* numberFormatFormatToParts(IContext* ctx, Value* self, size_t argc,
     if (detail::isErrorValue(number)) return number;
 
     std::vector<NJS_IntlPart> parts;
-    if (Value* err = formatParts(ctx, d, static_cast<NumberData*>(number->data())->value,
+    if (Value* err = formatParts(ctx, d, detail::numberValue(number),
                                  parts)) {
         return err;
     }
@@ -1015,7 +1015,7 @@ Value* dateTimeFormatFormat(IContext* ctx, Value* self, size_t argc, Value* argv
 
     std::vector<NJS_IntlPart> parts;
     if (Value* err = formatDateParts(
-            ctx, d, static_cast<NumberData*>(number->data())->value, parts)) {
+            ctx, d, detail::numberValue(number), parts)) {
         return err;
     }
     std::string out;
@@ -1035,7 +1035,7 @@ Value* dateTimeFormatFormatToParts(IContext* ctx, Value* self, size_t argc,
 
     std::vector<NJS_IntlPart> parts;
     if (Value* err = formatDateParts(
-            ctx, d, static_cast<NumberData*>(number->data())->value, parts)) {
+            ctx, d, detail::numberValue(number), parts)) {
         return err;
     }
 
@@ -1515,7 +1515,7 @@ Value* pluralRulesSelect(IContext* ctx, Value* self, size_t argc, Value* argv[])
         return detail::typeError(ctx, "Intl backend does not support select");
     }
     const char* category = d->backend->plural_rules_select(
-        d->rules, static_cast<NumberData*>(number->data())->value);
+        d->rules, detail::numberValue(number));
     return ctx->createString(category != nullptr ? category : "other");
 }
 
@@ -1729,7 +1729,7 @@ Value* relativeTimeFormatArgs(IContext* ctx, Value* self, size_t argc,
     Value* valueArg = argc > 0 ? argv[0] : ctx->createUndefined();
     Value* number = detail::toNumberValue(ctx, valueArg);
     if (detail::isErrorValue(number)) return number;
-    value = static_cast<NumberData*>(number->data())->value;
+    value = detail::numberValue(number);
 
     Value* unitArg = argc > 1 ? argv[1] : ctx->createUndefined();
     Value* unitStr = detail::toStringValue(ctx, unitArg);
@@ -2506,7 +2506,7 @@ Value* segmentsContaining(IContext* ctx, Value* self, size_t argc, Value* argv[]
     Value* indexArg = argc > 0 ? argv[0] : ctx->createUndefined();
     Value* number = detail::toNumberValue(ctx, indexArg);
     if (detail::isErrorValue(number)) return number;
-    const double raw = static_cast<NumberData*>(number->data())->value;
+    const double raw = detail::numberValue(number);
     if (!std::isfinite(raw)) return ctx->createUndefined();
     const double truncated = std::trunc(raw);
     if (truncated < 0) return ctx->createUndefined();

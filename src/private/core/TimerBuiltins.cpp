@@ -39,7 +39,7 @@ Value* delayOf(IContext* ctx, size_t argc, Value* argv[], uint64_t& out) {
     if (argc < 2) return nullptr;  // 缺省 delay = 0
     Value* nv = detail::toNumberValue(ctx, argv[1]);
     if (detail::isErrorValue(nv)) return nv;
-    double n = static_cast<NumberData*>(nv->data())->value;
+    double n = detail::numberValue(nv);
     if (std::isnan(n) || n <= 0.0) {
         out = 0;
     } else if (n > static_cast<double>(kMaxTimerDelay)) {
@@ -89,7 +89,7 @@ Value* timerClear(IContext* ctx, Value* /*self*/, size_t argc, Value* argv[]) {
     if (argc < 1) return ctx->createUndefined();
     Value* nv = detail::toNumberValue(ctx, argv[0]);
     if (detail::isErrorValue(nv)) return nv;  // Symbol 等无法转数字：透传
-    double n = static_cast<NumberData*>(nv->data())->value;
+    double n = detail::numberValue(nv);
     if (!std::isnan(n) && n >= 1.0 && n <= 9007199254740991.0) {
         ctx->cancelTask(static_cast<uint64_t>(n));
     }

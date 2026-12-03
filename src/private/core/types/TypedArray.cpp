@@ -35,7 +35,7 @@ bool canonicalNumericIndex(IContext* ctx, const std::string& name, double& out) 
     if (str == ctx->oomValue()) return false;
     Value* num = detail::toNumberValue(ctx, str);
     if (detail::isErrorValue(num)) return false;
-    const double n = static_cast<NumberData*>(num->data())->value;
+    const double n = detail::numberValue(num);
     if (detail::numberToString(n) != name) return false;
     out = n;
     return true;
@@ -171,7 +171,7 @@ Value* typedArrayValueToRaw(IContext* ctx, TypedArrayKind kind, Value* value,
 
     Value* nv = detail::toNumberValue(ctx, value);
     if (detail::isErrorValue(nv)) return nv;
-    const double n = static_cast<NumberData*>(nv->data())->value;
+    const double n = detail::numberValue(nv);
     switch (kind) {
         case TypedArrayKind::Int8:
         case TypedArrayKind::Uint8: {

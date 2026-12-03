@@ -436,7 +436,7 @@ Value* iteratorLimit(IContext* ctx, Value* self, size_t argc, Value* argv[],
     Value* num = detail::toNumberValue(
         ctx, argc > 0 ? argv[0] : ctx->createUndefined());
     if (detail::isErrorValue(num)) return detail::iteratorClose(ctx, self, num);
-    const double n = static_cast<NumberData*>(num->data())->value;
+    const double n = detail::numberValue(num);
     // §27.1.3.19/20：NaN、有限且 > 2^53-1 → RangeError；
     // 再取 ToIntegerOrInfinity，结果 < 0 才 RangeError（-0.5 → -0 合法）。
     if (std::isnan(n) || (std::isfinite(n) && n > 9007199254740991.0)) {
@@ -1004,7 +1004,7 @@ Value* includesSkipCount(IContext* ctx, Value* self, size_t argc, Value* argv[],
                               "Iterator.prototype.includes skippedElements must be a "
                               "number"));
     }
-    const double n = static_cast<NumberData*>(arg->data())->value;
+    const double n = detail::numberValue(arg);
     if (!std::isinf(n) && std::trunc(n) != n) {
         return detail::iteratorClose(
             ctx, self,
@@ -1046,8 +1046,8 @@ Value* iteratorIncludes(IContext* ctx, Value* self, size_t argc, Value* argv[]) 
         bool equal = false;
         if (value->type()->kind() == TypeKind::Number &&
             search->type()->kind() == TypeKind::Number) {
-            const double a = static_cast<NumberData*>(value->data())->value;
-            const double b = static_cast<NumberData*>(search->data())->value;
+            const double a = detail::numberValue(value);
+            const double b = detail::numberValue(search);
             equal = (a == b) || (std::isnan(a) && std::isnan(b));
         } else {
             equal = detail::strictEquals(value, search);
@@ -1111,7 +1111,7 @@ Value* iteratorSizeArg(IContext* ctx, Value* self, Value* arg, const char* metho
             ctx, std::string("Iterator.prototype.") + method +
                      " size must be an integral number"));
     }
-    const double n = static_cast<NumberData*>(arg->data())->value;
+    const double n = detail::numberValue(arg);
     if (std::isnan(n) || std::isinf(n) || std::trunc(n) != n) {
         return fail(detail::typeError(
             ctx, std::string("Iterator.prototype.") + method +

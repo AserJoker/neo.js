@@ -62,7 +62,7 @@ Value* lengthOfArrayLike(IContext* ctx, Value* obj, uint32_t& out) {
     if (detail::isErrorValue(lenV)) return lenV;
     Value* nv = detail::toNumberValue(ctx, lenV);
     if (detail::isErrorValue(nv)) return nv;
-    double n = static_cast<NumberData*>(nv->data())->value;
+    double n = detail::numberValue(nv);
     if (std::isnan(n) || n <= 0.0) {
         out = 0;
         return nullptr;
@@ -82,7 +82,7 @@ Value* lengthOfArrayLikeFull(IContext* ctx, Value* obj, double& out) {
     if (detail::isErrorValue(lenV)) return lenV;
     Value* nv = detail::toNumberValue(ctx, lenV);
     if (detail::isErrorValue(nv)) return nv;
-    double n = static_cast<NumberData*>(nv->data())->value;
+    double n = detail::numberValue(nv);
     if (std::isnan(n) || n <= 0.0) {
         out = 0.0;
         return nullptr;
@@ -140,7 +140,7 @@ double toIntegerOrInfinity(IContext* ctx, Value* v, Value*& err) {
         err = nv;
         return 0.0;
     }
-    double n = static_cast<NumberData*>(nv->data())->value;
+    double n = detail::numberValue(nv);
     if (std::isnan(n) || n == 0.0) return 0.0;
     if (std::isinf(n)) return n;
     return std::trunc(n);
@@ -167,7 +167,7 @@ Value* arrayCtor(IContext* ctx, Value* /*self*/, size_t argc, Value* argv[]) {
     if (argc == 0) return ctx->createArray();
     // 单参数且为 number → 长度
     if (argc == 1 && argv[0]->type()->kind() == TypeKind::Number) {
-        double n = static_cast<NumberData*>(argv[0]->data())->value;
+        double n = detail::numberValue(argv[0]);
         if (!std::isfinite(n) || n < 0.0 || n > static_cast<double>(kArrayMaxLength) ||
             std::floor(n) != n) {
             return detail::rangeError(ctx, "Invalid array length");
@@ -790,8 +790,8 @@ Value* arrayReduceRight(IContext* ctx, Value* self, size_t argc, Value* argv[]) 
 bool sameValueZero(IContext* ctx, Value* a, Value* b) {
     (void)ctx;
     if (a->type()->kind() == TypeKind::Number && b->type()->kind() == TypeKind::Number) {
-        double x = static_cast<NumberData*>(a->data())->value;
-        double y = static_cast<NumberData*>(b->data())->value;
+        double x = detail::numberValue(a);
+        double y = detail::numberValue(b);
         if (std::isnan(x) && std::isnan(y)) return true;
     }
     return detail::strictEquals(a, b);
@@ -1109,7 +1109,7 @@ bool sortCompare(IContext* ctx, Value* comparator, Value* x, Value* y,
             failure = n;
             return false;
         }
-        double d = static_cast<NumberData*>(n->data())->value;
+        double d = detail::numberValue(n);
         if (std::isnan(d) || d == 0.0) return false;
         return d < 0.0;
     }
@@ -1688,7 +1688,7 @@ Value* awaitStage(IContext* ctx, uint64_t stage, Value* value) {
 double localNumber(IContext* ctx, const char* name) {
     Value* v = loadNativeLocal(ctx, name);
     if (v == nullptr || v->type()->kind() != TypeKind::Number) return 0.0;
-    return static_cast<NumberData*>(v->data())->value;
+    return detail::numberValue(v);
 }
 
 // 迭代器路径的异常收尾：AsyncIteratorClose 后重抛原始错误（throw completion
@@ -1903,7 +1903,7 @@ Value* arrayFromAsyncStart(IContext* ctx, Value* self, size_t argc,
     if (detail::isErrorValue(lenV)) return lenV;
     Value* nv = detail::toNumberValue(ctx, lenV);
     if (detail::isErrorValue(nv)) return nv;
-    const double rawLen = static_cast<NumberData*>(nv->data())->value;
+    const double rawLen = detail::numberValue(nv);
     constexpr double kMaxSafeInteger = 9007199254740991.0;
     double len = 0.0;
     if (!std::isnan(rawLen) && rawLen > 0.0) {

@@ -35,7 +35,7 @@ namespace {
 // CanonicalizeKeyedCollectionKey（upsert）：-0 归一为 +0。
 Value* canonicalizeKey(IContext* ctx, Value* key) {
     if (key->type()->kind() == TypeKind::Number &&
-        static_cast<NumberData*>(key->data())->value == 0.0) {
+        detail::numberValue(key) == 0.0) {
         return ctx->createNumber(0.0);
     }
     return key;
@@ -44,8 +44,8 @@ Value* canonicalizeKey(IContext* ctx, Value* key) {
 bool sameValueZero(Value* a, Value* b) {
     if (a == b) return true;
     if (a->type()->kind() == TypeKind::Number && b->type()->kind() == TypeKind::Number) {
-        const double x = static_cast<NumberData*>(a->data())->value;
-        const double y = static_cast<NumberData*>(b->data())->value;
+        const double x = detail::numberValue(a);
+        const double y = detail::numberValue(b);
         return x == y || (std::isnan(x) && std::isnan(y));
     }
     return detail::strictEquals(a, b);
@@ -225,7 +225,7 @@ Value* mapGroupBy(IContext* ctx, Value* /*self*/, size_t argc, Value* argv[]) {
         }
         // coercion=zero：-0 归一为 +0（§24.1.2.4 GroupBy step 6.h）。
         if (key->type()->kind() == TypeKind::Number) {
-            const double n = static_cast<NumberData*>(key->data())->value;
+            const double n = detail::numberValue(key);
             if (n == 0.0 && std::signbit(n)) key = ctx->createNumber(0.0);
         }
         CollectionData* d = asCollection(map);
@@ -480,7 +480,7 @@ Value* getSetRecord(IContext* ctx, Value* obj, SetRecord& out) {
     PinGuard pinRawSize(rawSize);
     Value* numSize = detail::toNumberValue(ctx, rawSize);
     if (detail::isErrorValue(numSize)) return numSize;
-    const double n = static_cast<NumberData*>(numSize->data())->value;
+    const double n = detail::numberValue(numSize);
     if (std::isnan(n)) {
         return detail::typeError(ctx, "Set-like size is NaN");
     }

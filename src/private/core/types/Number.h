@@ -10,6 +10,7 @@
 
 #include "core/IData.h"
 #include "core/IType.h"
+#include "core/Value.h"
 #include "infra/IAllocator.h"
 
 #include <new>
@@ -54,6 +55,18 @@ public:
         return new (p) NumberData(value);
     }
 };
+
+namespace detail {
+
+// Number 负载读取（立即数化 L2）：内联 number 直接取 payload，装箱取 NumberData。
+// 调用方须先确认 v 的 TypeKind 为 Number。
+inline double numberValue(Value* v) {
+    return v->inlinePrimitive()
+               ? v->inlineNumber()
+               : static_cast<NumberData*>(v->data())->value;
+}
+
+}  // namespace detail
 
 }  // namespace neo::core
 

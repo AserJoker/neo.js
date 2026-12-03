@@ -38,7 +38,7 @@ Value* NumberType::div(IContext* ctx, Value* a, Value* b) {
 }
 
 Value* NumberType::toString(IContext* ctx, Value* self) {
-    double n = static_cast<NumberData*>(self->data())->value;
+    double n = detail::numberValue(self);
     return ctx->createString(numberToString(n));
 }
 

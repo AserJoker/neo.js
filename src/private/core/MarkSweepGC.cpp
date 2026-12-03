@@ -47,6 +47,8 @@ public:
         if (v->markEpoch() == epoch_) return;
         v->setMarkEpoch(epoch_);
         IData* data = v->data();
+        // 叶子快路径：内联 primitive 无 data，也没有子 value。
+        if (data == nullptr) return;
         if (data->markEpoch() == epoch_) return;
         data->setMarkEpoch(epoch_);
         // 沿 data 引用链递归标记子 value
@@ -232,6 +234,8 @@ Value* MarkSweepGC::copyForNative(Value* source) {
            "copyForNative: source must be a GC-owned value");
     Value* copy = allocUnownedRaw(source->type(), source->data());
     if (copy == nullptr) return nullptr;
+    // 内联 primitive 无 data，复制其立即数负载。
+    if (source->inlinePrimitive()) copy->setInlineNumber(source->inlineNumber());
     copy->pinRefInc();  // 创建者持有 1 个 ref
     return copy;
 }
@@ -242,7 +246,7 @@ void MarkSweepGC::freeUnowned(Value* v) {
     IData* d = v->data();
     v->~Value();
     alloc_->free(v);
-    if (d->ref() == 0) {
+    if (d != nullptr && d->ref() == 0) {
         d->~IData();
         alloc_->free(d);
     }
@@ -317,8 +321,9 @@ void MarkSweepGC::collect() {
             IData* d = v->data();
             v->~Value();  // 显式析构（placement new 的对象需显式析构）
             freeValues_.push_back(v);  // 槽位留待复用，不还给 allocator
-            // data ref 归 0 则释放 data（多 Value 共享 data 时仅最后一次回收才 free）
-            if (d->ref() == 0) {
+            // data ref 归 0 则释放 data（多 Value 共享 data 时仅最后一次回收才 free）。
+            // 内联 primitive 无 data。
+            if (d != nullptr && d->ref() == 0) {
                 d->~IData();  // 显式析构（data 含 std::string 等需析构的成员，placement new 须显式析构）
                 alloc_->free(d);
             }
@@ -364,7 +369,7 @@ void MarkSweepGC::releaseValue(Value* v) {
     v->markDead();
     IData* d = v->data();
     v->~Value();
-    if (d->ref() == 0) {
+    if (d != nullptr && d->ref() == 0) {
         d->~IData();
         alloc_->free(d);
     }

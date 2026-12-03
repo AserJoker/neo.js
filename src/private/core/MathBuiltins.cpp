@@ -37,7 +37,7 @@ Value* numberAt(IContext* ctx, size_t argc, Value* argv[], size_t i) {
 }
 
 double numberOrNaN(Value* v) {
-    return static_cast<NumberData*>(v->data())->value;
+    return detail::numberValue(v);
 }
 
 Value* unaryMath(IContext* ctx, size_t argc, Value* argv[], double (*fn)(double)) {
@@ -290,7 +290,7 @@ Value* mathSumPrecise(IContext* ctx, Value* /*self*/, size_t argc, Value* argv[]
             Value* typeErr = detail::typeError(ctx, "Math.sumPrecise: non-number value");
             return detail::iteratorClose(ctx, iterator, typeErr);
         }
-        double x = static_cast<NumberData*>(item->data())->value;
+        double x = detail::numberValue(item);
         if (!(x == 0.0 && std::signbit(x))) allNegZero = false;
         if (std::isnan(x)) {
             hasNaN = true;

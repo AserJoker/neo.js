@@ -65,7 +65,7 @@ bool isUndefined(Value* v) { return v->type()->kind() == TypeKind::Undefined; }
 Value* toIndex(IContext* ctx, Value* v, size_t& out) {
     Value* nv = detail::toNumberValue(ctx, v);
     if (detail::isErrorValue(nv)) return nv;
-    const double n = static_cast<NumberData*>(nv->data())->value;
+    const double n = detail::numberValue(nv);
     const double integer = std::isnan(n) ? 0.0 : std::trunc(n);
     if (integer < 0.0 || integer > kMaxLength) {
         return detail::rangeError(ctx, "Invalid typed array length");
@@ -80,7 +80,7 @@ Value* toIndex(IContext* ctx, Value* v, size_t& out) {
 Value* toLengthDouble(IContext* ctx, Value* v, double& out) {
     Value* nv = detail::toNumberValue(ctx, v);
     if (detail::isErrorValue(nv)) return nv;
-    const double n = static_cast<NumberData*>(nv->data())->value;
+    const double n = detail::numberValue(nv);
     if (std::isnan(n) || n <= 0.0) {
         out = 0.0;
     } else {
@@ -93,7 +93,7 @@ Value* toLengthDouble(IContext* ctx, Value* v, double& out) {
 Value* toIntegerOrInfinity(IContext* ctx, Value* v, double& out) {
     Value* nv = detail::toNumberValue(ctx, v);
     if (detail::isErrorValue(nv)) return nv;
-    const double n = static_cast<NumberData*>(nv->data())->value;
+    const double n = detail::numberValue(nv);
     out = std::isnan(n) ? 0.0 : std::trunc(n);
     return nullptr;
 }
@@ -621,8 +621,8 @@ Value* typedArrayFill(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
 bool sameValueZero(Value* a, Value* b) {
     if (a == b) return true;
     if (a->type()->kind() == TypeKind::Number && b->type()->kind() == TypeKind::Number) {
-        const double x = static_cast<NumberData*>(a->data())->value;
-        const double y = static_cast<NumberData*>(b->data())->value;
+        const double x = detail::numberValue(a);
+        const double y = detail::numberValue(b);
         return x == y || (std::isnan(x) && std::isnan(y));
     }
     return detail::strictEquals(a, b);
@@ -1148,13 +1148,13 @@ Value* typedArraySort(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
                 sortErr = nv;
                 return false;
             }
-            const double x = static_cast<NumberData*>(nv->data())->value;
+            const double x = detail::numberValue(nv);
             if (std::isnan(x)) return false;
             return x < 0.0;
         }
         if (bigint) return detail::bigIntValue(a) < detail::bigIntValue(b);
-        const double x = static_cast<NumberData*>(a->data())->value;
-        const double y = static_cast<NumberData*>(b->data())->value;
+        const double x = detail::numberValue(a);
+        const double y = detail::numberValue(b);
         if (std::isnan(x)) return false;
         if (std::isnan(y)) return true;
         if (x == 0.0 && y == 0.0) {

@@ -659,7 +659,13 @@ Value* Context::createEphemeralBoolean(bool b) {
 
 Value* Context::createEphemeralNumber(double n) {
     if (Value* v = internSmallInt(n)) return v;
-    return createEphemeral(getNumberType(), gc_->allocData<NumberData>(n));
+    // 立即数化 L2：非小整数临时值内联 double，不分配 NumberData。
+    assertOwnerThread();
+    ++creationStats_.ephemeral;
+    Value* v = createValueRaw(getNumberType(), nullptr);
+    if (v == nullptr) return oomValue_;
+    v->setInlineNumber(n);
+    return v;
 }
 
 Value* Context::internSmallInt(double n) {
@@ -2134,8 +2140,15 @@ Value* Context::cloneValueEphemeral(Value* source) {
             return createBoolean(
                 static_cast<BooleanData*>(source->data())->value);
         case TypeKind::Number: {
-            double n = static_cast<NumberData*>(source->data())->value;
+            double n = detail::numberValue(source);
             if (Value* v = internSmallInt(n)) return v;
+            // 内联源复制为内联快照；装箱源走下面的共享 data 路径。
+            if (source->inlinePrimitive()) {
+                Value* v = createValueRaw(source->type(), nullptr);
+                if (v == nullptr) return oomValue_;
+                v->setInlineNumber(n);
+                return v;
+            }
             break;
         }
         default:
@@ -2148,6 +2161,17 @@ Value* Context::cloneValueEphemeral(Value* source) {
 
 Value* Context::copyForStorage(Value* source) {
     if (source == nullptr) return nullptr;
+    // 立即数化 L2：内联 number 落盘时物化为 NumberData（对象/数组/参数需要持有 data）。
+    if (source->inlinePrimitive()) {
+        IData* data = gc_->allocData<NumberData>(source->inlineNumber());
+        if (data == nullptr) return oomValue_;
+        Value* copy = createValueRaw(source->type(), data);
+        if (copy == nullptr) {
+            gc_->releaseData(data);
+            return oomValue_;
+        }
+        return copy;
+    }
     // data-owned 副本：与源共享 data，不进入当前作用域（ADR-065 §4）。
     Value* copy = createValueRaw(source->type(), source->data());
     if (copy == nullptr) return oomValue_;
@@ -2433,7 +2457,7 @@ Value* Context::createBoundFunction(Value* target, Value* boundThis, size_t argc
             if (detail::isErrorValue(targetLength)) return targetLength;
             if (targetLength->type()->kind() == TypeKind::Number) {
                 const double raw =
-                    static_cast<NumberData*>(targetLength->data())->value;
+                    detail::numberValue(targetLength);
                 if (std::isnan(raw)) {
                     len = 0.0;
                 } else if (std::isinf(raw)) {
@@ -2728,7 +2752,7 @@ Value* Context::arrayAppend(Value* array, Value* value) {
     if (detail::isErrorValue(lengthValue)) return lengthValue;
     Value* lengthNumber = detail::toNumberValue(this, lengthValue);
     if (detail::isErrorValue(lengthNumber)) return lengthNumber;
-    double length = static_cast<NumberData*>(lengthNumber->data())->value;
+    double length = detail::numberValue(lengthNumber);
     Value* key = createNumber(length);
     Value* r = defineProperty(array, key, value, true, true, true);
     if (detail::isErrorValue(r)) return r;
@@ -3878,6 +3902,10 @@ inline bool isErrorValue(Value* v) {
 // 复杂对象 clone 按 ADR-019 §2 共享 data 并已 ref++，与新 Value 的计数重复，
 // 故此处抵消一次，保证 ref 数恒等于指向该 data 的 Value 数（否则 data 永不释放）。
 IData* Context::cloneForNewValue(Value* source) {
+    // 立即数化 L2：内联 number 落盘时物化为 NumberData（ref=0，由新 Value 接管）。
+    if (source->inlinePrimitive()) {
+        return gc_->allocData<NumberData>(source->inlineNumber());
+    }
     IData* cloned = source->data()->clone(alloc_);
     if (cloned == nullptr) return nullptr;
     if (cloned == source->data()) {

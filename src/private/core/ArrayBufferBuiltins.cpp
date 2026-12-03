@@ -37,7 +37,7 @@ constexpr double kMaxIndex = 9007199254740991.0;  // 2^53 - 1
 Value* toIndex(IContext* ctx, Value* v, size_t& out) {
     Value* nv = detail::toNumberValue(ctx, v);
     if (detail::isErrorValue(nv)) return nv;
-    const double n = static_cast<NumberData*>(nv->data())->value;
+    const double n = detail::numberValue(nv);
     // ToIndex：先 ToIntegerOrInfinity（NaN → 0，-0.1 → -0），再检查 0..2^53-1。
     const double integer = std::isnan(n) ? 0.0 : std::trunc(n);
     if (integer < 0.0 || integer > kMaxIndex) {
@@ -128,7 +128,7 @@ Value* sliceBuffer(IContext* ctx, Value* self, size_t argc, Value* argv[],
     if (argc > 0 && argv[0]->type()->kind() != TypeKind::Undefined) {
         Value* nv = detail::toNumberValue(ctx, argv[0]);
         if (detail::isErrorValue(nv)) return nv;
-        startRaw = static_cast<NumberData*>(nv->data())->value;
+        startRaw = detail::numberValue(nv);
     }
     size_t start = 0;
     if (startRaw < 0.0) {
@@ -141,7 +141,7 @@ Value* sliceBuffer(IContext* ctx, Value* self, size_t argc, Value* argv[],
     if (argc > 1 && argv[1]->type()->kind() != TypeKind::Undefined) {
         Value* nv = detail::toNumberValue(ctx, argv[1]);
         if (detail::isErrorValue(nv)) return nv;
-        const double endRaw = static_cast<NumberData*>(nv->data())->value;
+        const double endRaw = detail::numberValue(nv);
         if (endRaw < 0.0) {
             const double fromEnd = static_cast<double>(len) + std::trunc(endRaw);
             end = fromEnd <= 0.0 ? 0 : static_cast<size_t>(fromEnd);
@@ -434,7 +434,7 @@ Value* dataViewSetInt(IContext* ctx, Value* self, size_t argc, Value* argv[],
     if (detail::isErrorValue(nv)) return nv;
     if (Value* err = viewBounds(ctx, d, offset, size, index)) return err;
     const bool little = viewLittleEndian(argc, argv, 2);
-    const double n = static_cast<NumberData*>(nv->data())->value;
+    const double n = detail::numberValue(nv);
     const int64_t integer = std::isfinite(n) ? static_cast<int64_t>(std::trunc(n)) : 0;
     ArrayBufferData* buffer = asArrayBuffer(d->buffer);
     writeBytes(buffer->data(), index, size, static_cast<uint64_t>(integer), little);
@@ -451,7 +451,7 @@ Value* dataViewSetFloat(IContext* ctx, Value* self, size_t argc, Value* argv[],
     if (detail::isErrorValue(nv)) return nv;
     if (Value* err = viewBounds(ctx, d, offset, size, index)) return err;
     const bool little = viewLittleEndian(argc, argv, 2);
-    const double n = static_cast<NumberData*>(nv->data())->value;
+    const double n = detail::numberValue(nv);
     uint64_t raw = 0;
     if (size == 4) {
         const float f = static_cast<float>(n);

@@ -550,7 +550,7 @@ private:
             }
         }
         if (k == TypeKind::Number) {
-            double n = static_cast<NumberData*>(v->data())->value;
+            double n = detail::numberValue(v);
             if (std::isnan(n) || n <= 0.0) return nullptr;
             if (n > 10.0) n = 10.0;
             gap_.assign(static_cast<size_t>(n), ' ');
@@ -634,7 +634,7 @@ private:
                 emitted = true;
                 return nullptr;
             case TypeKind::Number: {
-                double n = static_cast<NumberData*>(value->data())->value;
+                double n = detail::numberValue(value);
                 if (!std::isfinite(n)) {
                     out_ += "null";
                 } else {

@@ -57,14 +57,14 @@ inline Value* abstractEquals(IContext* ctx, Value* a, Value* b) {
     if (ak == TypeKind::BigInt && bk == TypeKind::Number) {
         bool unordered = false;
         int cmp = compareBigIntDouble(bigIntValue(a),
-                                      static_cast<NumberData*>(b->data())->value,
+                                      detail::numberValue(b),
                                       unordered);
         return ctx->createBoolean(!unordered && cmp == 0);
     }
     if (ak == TypeKind::Number && bk == TypeKind::BigInt) {
         bool unordered = false;
         int cmp = compareBigIntDouble(bigIntValue(b),
-                                      static_cast<NumberData*>(a->data())->value,
+                                      detail::numberValue(a),
                                       unordered);
         return ctx->createBoolean(!unordered && cmp == 0);
     }
@@ -203,11 +203,11 @@ inline Value* abstractLessThan(IContext* ctx, Value* a, Value* b,
         int cmp = 0;
         if (ak == TypeKind::BigInt) {
             cmp = compareBigIntDouble(
-                bigIntValue(an), static_cast<NumberData*>(bn->data())->value,
+                bigIntValue(an), detail::numberValue(bn),
                 unordered);
         } else {
             cmp = compareBigIntDouble(
-                bigIntValue(bn), static_cast<NumberData*>(an->data())->value,
+                bigIntValue(bn), detail::numberValue(an),
                 unordered);
             cmp = -cmp;
         }
@@ -217,8 +217,8 @@ inline Value* abstractLessThan(IContext* ctx, Value* a, Value* b,
         }
         return ctx->createBoolean(cmp < 0);
     }
-    double x = static_cast<NumberData*>(an->data())->value;
-    double y = static_cast<NumberData*>(bn->data())->value;
+    double x = detail::numberValue(an);
+    double y = detail::numberValue(bn);
     if (std::isnan(x) || std::isnan(y)) {
         undefinedOut = true;
         return ctx->createBoolean(false);
@@ -334,8 +334,8 @@ inline Value* bitwiseOp(IContext* ctx, BinaryOperator op, Value* a, Value* b) {
         }
     }
 
-    double x = static_cast<NumberData*>(an->data())->value;
-    double y = static_cast<NumberData*>(bn->data())->value;
+    double x = detail::numberValue(an);
+    double y = detail::numberValue(bn);
 
     switch (op) {
         case BinaryOperator::BitAnd:
@@ -427,8 +427,8 @@ inline Value* binaryOpValues(IContext* ctx, BinaryOperator op, Value* a,
                 }
                 return createBigIntValue(ctx, bigIntValue(an) % bigIntValue(bn));
             }
-            double x = static_cast<NumberData*>(an->data())->value;
-            double y = static_cast<NumberData*>(bn->data())->value;
+            double x = detail::numberValue(an);
+            double y = detail::numberValue(bn);
             return ctx->createEphemeralNumber(std::fmod(x, y));
         }
         case BinaryOperator::Exp: {
@@ -454,8 +454,8 @@ inline Value* binaryOpValues(IContext* ctx, BinaryOperator op, Value* a,
                 return createBigIntValue(ctx,
                                          bigIntValue(an).pow(exponent.toUint64()));
             }
-            double x = static_cast<NumberData*>(an->data())->value;
-            double y = static_cast<NumberData*>(bn->data())->value;
+            double x = detail::numberValue(an);
+            double y = detail::numberValue(bn);
             // std::pow 对 1^NaN / (-1)^±Infinity 返回 1，规范要求 NaN
             // （§6.1.6.1.3 Number::exponentiate）。
             if (std::isnan(y) || ((x == 1.0 || x == -1.0) && std::isinf(y))) {
@@ -505,7 +505,7 @@ inline Value* unaryOpValues(IContext* ctx, UnaryOperator op, Value* v) {
             if (n->type()->kind() == TypeKind::BigInt) {
                 return createBigIntValue(ctx, -bigIntValue(n));
             }
-            return ctx->createEphemeralNumber(-static_cast<NumberData*>(n->data())->value);
+            return ctx->createEphemeralNumber(-detail::numberValue(n));
         }
         case UnaryOperator::LogicalNot:
             return ctx->createBoolean(!toBoolean(v));
@@ -516,7 +516,7 @@ inline Value* unaryOpValues(IContext* ctx, UnaryOperator op, Value* v) {
                 return createBigIntValue(ctx, ~bigIntValue(n));
             }
             uint32_t u = static_cast<uint32_t>(
-                toInt32(static_cast<NumberData*>(n->data())->value));
+                toInt32(detail::numberValue(n)));
             return ctx->createEphemeralNumber(static_cast<double>(fromUint32(~u)));
         }
         case UnaryOperator::TypeOf:

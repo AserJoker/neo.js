@@ -176,7 +176,7 @@ bool readLastIndex(IContext* ctx, Value* regexp, std::size_t& out,
         error = number;
         return false;
     }
-    const double n = static_cast<NumberData*>(number->data())->value;
+    const double n = detail::numberValue(number);
     if (!(n > 0.0)) {
         out = 0;
     } else if (n > 9007199254740991.0) {
@@ -1033,7 +1033,7 @@ Value* regexpSymbolReplace(IContext* ctx, Value* self, size_t argc,
         if (isError(indexRaw)) return indexRaw;
         Value* indexNum = detail::toNumberValue(ctx, indexRaw);
         if (isError(indexNum)) return indexNum;
-        double position = static_cast<NumberData*>(indexNum->data())->value;
+        double position = detail::numberValue(indexNum);
         if (std::isnan(position)) position = 0.0;
         position = std::trunc(position);
 
@@ -1139,7 +1139,7 @@ Value* regexpSymbolSplit(IContext* ctx, Value* self, size_t argc,
         Value* number = detail::toNumberValue(ctx, argv[1]);
         if (isError(number)) return number;
         limit = detail::toUint32(
-            static_cast<NumberData*>(number->data())->value);
+            detail::numberValue(number));
     }
     if (limit == 0) return ctx->createArray();
 
@@ -1729,7 +1729,7 @@ Value* stringSplit(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
         Value* number = detail::toNumberValue(ctx, limitArg);
         if (isError(number)) return number;
         limit = detail::toUint32(
-            static_cast<NumberData*>(number->data())->value);
+            detail::numberValue(number));
     }
     Value* sepValue = toStringArg(ctx, pattern);
     if (isError(sepValue)) return sepValue;

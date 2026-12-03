@@ -964,7 +964,7 @@ Value* objectGroupBy(IContext* ctx, Value* /*self*/, size_t argc, Value* argv[])
         }
         Value* lenV = ctx->getProperty(group, ctx->createString("length"));
         if (detail::isErrorValue(lenV)) return lenV;
-        double lenD = static_cast<NumberData*>(lenV->data())->value;
+        double lenD = detail::numberValue(lenV);
         Value* r = ctx->defineProperty(
             group, ctx->createString(std::to_string(static_cast<uint32_t>(lenD))),
             items[i], true, true, true);

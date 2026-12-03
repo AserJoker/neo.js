@@ -367,7 +367,7 @@ Value* ArrayType::defineProperty(IContext* ctx, Value* self, Value* key,
             // 两者不一致即 RangeError——都发生在描述符校验之前（§10.4.2.4）。
             Value* uv = detail::toNumberValue(ctx, value);
             if (detail::isErrorValue(uv)) return uv;
-            double un = static_cast<NumberData*>(uv->data())->value;
+            double un = detail::numberValue(uv);
             uint32_t newLen = 0;
             if (!std::isnan(un) && !std::isinf(un) && un != 0.0) {
                 double mod = std::fmod(std::trunc(un), 4294967296.0);
@@ -376,7 +376,7 @@ Value* ArrayType::defineProperty(IContext* ctx, Value* self, Value* key,
             }
             Value* nv = detail::toNumberValue(ctx, value);
             if (detail::isErrorValue(nv)) return nv;
-            double num = static_cast<NumberData*>(nv->data())->value;
+            double num = detail::numberValue(nv);
             if (static_cast<double>(newLen) != num) return invalidLength(ctx);
             if (enumerable || configurable) return ctx->createBoolean(false);
             const bool wasWritable = d->lengthWritable;

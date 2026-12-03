@@ -651,7 +651,7 @@ Value* makeCombinatorCell(IContext* ctx, const PromiseCapability& cap) {
 // remainingElementsCount -= 1；返回是否归零
 bool decrementRemaining(IContext* ctx, Value* cell, double& remainingOut) {
     auto* cd = static_cast<ArrayData*>(cell->data());
-    double n = static_cast<NumberData*>(cd->elementAt(0)->data())->value - 1.0;
+    double n = detail::numberValue(cd->elementAt(0)) - 1.0;
     cd->setElement(0, ctx->createNumber(n));
     remainingOut = n;
     return n == 0.0;
@@ -685,7 +685,7 @@ bool elementPrologue(IContext* ctx, size_t argc, Value* argv[], uint32_t& index,
     if (cellTaken(ctx, calledCell)) return false;
     takeCell(ctx, calledCell);
     index = static_cast<uint32_t>(
-        static_cast<NumberData*>(argv[0]->data())->value);
+        detail::numberValue(argv[0]));
     cell = argv[1];
     // then 的回调可以零参调用：缺省 value 按 undefined。
     value = argc >= 4 ? argv[3] : ctx->createUndefined();
@@ -863,7 +863,7 @@ Value* performCombinator(IContext* ctx, Value* iterable, Value* ctor,
         if (detail::isErrorValue(onRejected)) return onRejected;
 
         // 先自增 remaining，再调用 then：同步回调可能在 then 返回前就 settle。
-        double n = static_cast<NumberData*>(cd->elementAt(0)->data())->value + 1.0;
+        double n = detail::numberValue(cd->elementAt(0)) + 1.0;
         cd->setElement(0, ctx->createNumber(n));
 
         Value* thenFn = ctx->getProperty(nextPromise, "then");
@@ -1053,7 +1053,7 @@ Value* performKeyedCombinator(IContext* ctx, Value* input, Value* ctor,
         }
 
         // 先自增 remaining，再调用 then：同步回调可能在 then 返回前就 settle。
-        double count = static_cast<NumberData*>(cd->elementAt(0)->data())->value + 1.0;
+        double count = detail::numberValue(cd->elementAt(0)) + 1.0;
         cd->setElement(0, ctx->createNumber(count));
 
         Value* thenFn = ctx->getProperty(nextPromise, "then");

@@ -113,7 +113,7 @@ double toIntegerOrInfinity(IContext* ctx, Value* v, Value*& err) {
         err = nv;
         return 0.0;
     }
-    double n = static_cast<NumberData*>(nv->data())->value;
+    double n = detail::numberValue(nv);
     if (std::isnan(n) || n == 0.0) return 0.0;
     if (std::isinf(n)) return n;
     return std::trunc(n);
@@ -333,7 +333,7 @@ Value* stringLastIndexOf(IContext* ctx, Value* self, size_t argc, Value* argv[])
     if (argc > 1) {
         Value* nv = detail::toNumberValue(ctx, argv[1]);
         if (detail::isErrorValue(nv)) return nv;
-        raw = static_cast<NumberData*>(nv->data())->value;
+        raw = detail::numberValue(nv);
         // §22.1.3.8：position 为 NaN 时取 +∞（而非 ToIntegerOrInfinity 的 +0）。
         if (std::isnan(raw)) raw = std::numeric_limits<double>::infinity();
     }
@@ -459,7 +459,7 @@ Value* padImpl(IContext* ctx, Value* self, size_t argc, Value* argv[], bool atSt
 
     Value* maxLenValue = detail::toNumberValue(ctx, argOrUndefined(ctx, argc, argv, 0));
     if (detail::isErrorValue(maxLenValue)) return maxLenValue;
-    double rawMax = static_cast<NumberData*>(maxLenValue->data())->value;
+    double rawMax = detail::numberValue(maxLenValue);
     if (std::isnan(rawMax) || rawMax <= 0.0) rawMax = 0.0;
     if (rawMax > 4294967295.0) rawMax = 4294967295.0;
     uint32_t maxLength = static_cast<uint32_t>(std::floor(rawMax));
@@ -627,7 +627,7 @@ Value* stringFromCharCode(IContext* ctx, Value*, size_t argc, Value* argv[]) {
     for (size_t i = 0; i < argc; ++i) {
         Value* nv = detail::toNumberValue(ctx, argv[i]);
         if (detail::isErrorValue(nv)) return nv;
-        double n = static_cast<const NumberData*>(nv->data())->value;
+        double n = detail::numberValue(nv);
         uint16_t unit = 0;
         if (std::isfinite(n)) {
             double t = std::trunc(n);
@@ -648,7 +648,7 @@ Value* stringFromCodePoint(IContext* ctx, Value*, size_t argc, Value* argv[]) {
     for (size_t i = 0; i < argc; ++i) {
         Value* nv = detail::toNumberValue(ctx, argv[i]);
         if (detail::isErrorValue(nv)) return nv;
-        double n = static_cast<const NumberData*>(nv->data())->value;
+        double n = detail::numberValue(nv);
         if (!std::isfinite(n) || std::trunc(n) != n || n < 0 || n > 0x10FFFF) {
             return detail::rangeError(ctx,
                                       "Invalid code point " + std::to_string(n));

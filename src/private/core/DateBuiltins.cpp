@@ -105,7 +105,7 @@ Value* toNumberArg(IContext* ctx, size_t argc, Value* argv[], size_t i,
                    double& out) {
     Value* nv = detail::toNumberValue(ctx, argOrUndefined(ctx, argc, argv, i));
     if (detail::isErrorValue(nv)) return nv;
-    out = static_cast<NumberData*>(nv->data())->value;
+    out = detail::numberValue(nv);
     return nullptr;
 }
 
@@ -400,7 +400,7 @@ Value* dateConstruct(IContext* ctx, Value* /*self*/, size_t argc, Value* argv[])
         Value* nv = detail::toNumberValue(ctx, prim);
         if (detail::isErrorValue(nv)) return nv;
         return ctx->createDate(
-            timeClip(static_cast<NumberData*>(nv->data())->value));
+            timeClip(detail::numberValue(nv)));
     }
 
     double year = 0;
@@ -771,7 +771,7 @@ Value* dateToJson(IContext* ctx, Value* self, size_t /*argc*/, Value* /*argv*/[]
     Value* tv = detail::toPrimitive(ctx, obj, detail::PreferredType::Number);
     if (detail::isErrorValue(tv)) return tv;
     if (tv->type()->kind() == TypeKind::Number &&
-        !std::isfinite(static_cast<NumberData*>(tv->data())->value)) {
+        !std::isfinite(detail::numberValue(tv))) {
         return ctx->createNull();
     }
     Value* fn = ctx->getProperty(obj, "toISOString");

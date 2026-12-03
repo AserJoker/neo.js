@@ -196,7 +196,7 @@ Value* unwrapNumber(IContext* ctx, Value* self, const char* method) {
 }
 
 double numberValue(Value* v) {
-    return static_cast<NumberData*>(v->data())->value;
+    return detail::numberValue(v);
 }
 
 // ToIntegerOrInfinity（§7.1.5）。

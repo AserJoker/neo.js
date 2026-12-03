@@ -95,7 +95,7 @@ Value* globalParseInt(IContext* ctx, Value*, size_t argc, Value* argv[]) {
     if (argc > 1) {
         Value* r = ctx->toNumber(argv[1]);
         if (detail::isErrorValue(r)) return r;
-        radix = detail::toInt32(static_cast<NumberData*>(r->data())->value);
+        radix = detail::toInt32(detail::numberValue(r));
     }
 
     size_t i = skipWhitespace(s, 0);
@@ -174,14 +174,14 @@ Value* globalParseFloat(IContext* ctx, Value*, size_t argc, Value* argv[]) {
 Value* globalIsNaN(IContext* ctx, Value*, size_t argc, Value* argv[]) {
     Value* n = ctx->toNumber(argc > 0 ? argv[0] : ctx->createUndefined());
     if (detail::isErrorValue(n)) return n;
-    return ctx->createBoolean(std::isnan(static_cast<NumberData*>(n->data())->value));
+    return ctx->createBoolean(std::isnan(detail::numberValue(n)));
 }
 
 // isFinite（ES2024 §19.2.2）。
 Value* globalIsFinite(IContext* ctx, Value*, size_t argc, Value* argv[]) {
     Value* n = ctx->toNumber(argc > 0 ? argv[0] : ctx->createUndefined());
     if (detail::isErrorValue(n)) return n;
-    return ctx->createBoolean(std::isfinite(static_cast<NumberData*>(n->data())->value));
+    return ctx->createBoolean(std::isfinite(detail::numberValue(n)));
 }
 
 // —— URI 编解码（ES2024 §19.2.6）——

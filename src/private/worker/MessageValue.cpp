@@ -207,7 +207,7 @@ Value* cloneValue(IContext* ctx, Value* value, MessageValue& out,
             return nullptr;
         case TypeKind::Number:
             out = MessageValue::numberValue(
-                static_cast<NumberData*>(value->data())->value);
+                neo::core::detail::numberValue(value));
             return nullptr;
         case TypeKind::String:
             out = MessageValue::stringValue(

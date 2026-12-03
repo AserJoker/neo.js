@@ -154,7 +154,7 @@ inline bool toBoolean(Value* v) {
         case TypeKind::Boolean:
             return static_cast<BooleanData*>(v->data())->value;
         case TypeKind::Number: {
-            double n = static_cast<NumberData*>(v->data())->value;
+            double n = detail::numberValue(v);
             return n != 0.0 && !std::isnan(n);
         }
         case TypeKind::BigInt:
@@ -179,8 +179,8 @@ inline bool strictEquals(Value* a, Value* b) {
             return static_cast<BooleanData*>(a->data())->value ==
                    static_cast<BooleanData*>(b->data())->value;
         case TypeKind::Number: {
-            double x = static_cast<NumberData*>(a->data())->value;
-            double y = static_cast<NumberData*>(b->data())->value;
+            double x = detail::numberValue(a);
+            double y = detail::numberValue(b);
             return x == y;  // NaN != NaN，+0 == -0
         }
         case TypeKind::BigInt:
@@ -200,8 +200,8 @@ inline bool sameValue(Value* a, Value* b) {
     TypeKind ak = a->type()->kind();
     if (ak != b->type()->kind()) return false;
     if (ak == TypeKind::Number) {
-        double x = static_cast<NumberData*>(a->data())->value;
-        double y = static_cast<NumberData*>(b->data())->value;
+        double x = detail::numberValue(a);
+        double y = detail::numberValue(b);
         if (std::isnan(x) && std::isnan(y)) return true;
         if (x == 0.0 && y == 0.0) return std::signbit(x) == std::signbit(y);
         return x == y;
@@ -418,7 +418,7 @@ inline std::string valueToString(Value* v) {
         case TypeKind::Undefined: return "undefined";
         case TypeKind::Null:      return "null";
         case TypeKind::Boolean:   return static_cast<BooleanData*>(v->data())->value ? "true" : "false";
-        case TypeKind::Number:    return numberToString(static_cast<NumberData*>(v->data())->value);
+        case TypeKind::Number:    return numberToString(detail::numberValue(v));
         case TypeKind::BigInt:    return bigIntValue(v).toString();
         case TypeKind::String:    return static_cast<StringData*>(v->data())->value;
         case TypeKind::Array:     return arrayToString(static_cast<ArrayData*>(v->data()));
@@ -504,7 +504,7 @@ inline Value* toStringValue(IContext* ctx, Value* v) {
 inline Value* toLengthValue(IContext* ctx, Value* v, uint32_t& out) {
     Value* nv = toNumberValue(ctx, v);
     if (isErrorValue(nv)) return nv;
-    double n = static_cast<NumberData*>(nv->data())->value;
+    double n = detail::numberValue(nv);
     if (n != n || n <= 0.0) n = 0.0;                 // NaN / 负数 → 0
     if (n > 4294967295.0) n = 4294967295.0;          // 上限 2^32-1（数组长度上限）
     out = static_cast<uint32_t>(n);
@@ -564,8 +564,8 @@ inline Value* addValues(IContext* ctx, Value* l, Value* r) {
         return createBigIntValue(ctx, bigIntValue(ln) + bigIntValue(rn));
     }
     return ctx->createEphemeralNumber(
-        static_cast<NumberData*>(ln->data())->value +
-        static_cast<NumberData*>(rn->data())->value);
+        detail::numberValue(ln) +
+        detail::numberValue(rn));
 }
 
 // 数值二元运算（- * /，ES2024 §13.15.4 / §6.1.6.2）：
@@ -597,8 +597,8 @@ inline Value* numericOp(IContext* ctx, char op, Value* l, Value* r) {
                 return createBigIntValue(ctx, a / b);
         }
     }
-    double a = static_cast<NumberData*>(ln->data())->value;
-    double b = static_cast<NumberData*>(rn->data())->value;
+    double a = detail::numberValue(ln);
+    double b = detail::numberValue(rn);
     switch (op) {
         case '-': return ctx->createEphemeralNumber(a - b);
         case '*': return ctx->createEphemeralNumber(a * b);
@@ -855,7 +855,7 @@ inline std::string keyToString(Value* key) {
         case TypeKind::Undefined: return "undefined";
         case TypeKind::Null:      return "null";
         case TypeKind::Boolean:   return static_cast<BooleanData*>(key->data())->value ? "true" : "false";
-        case TypeKind::Number:    return numberToString(static_cast<NumberData*>(key->data())->value);
+        case TypeKind::Number:    return numberToString(detail::numberValue(key));
         case TypeKind::BigInt:    return bigIntValue(key).toString();
         case TypeKind::String:    return static_cast<StringData*>(key->data())->value;
         case TypeKind::Array:     return arrayToString(static_cast<ArrayData*>(key->data()));

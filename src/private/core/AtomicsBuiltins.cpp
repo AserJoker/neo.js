@@ -68,7 +68,7 @@ bool isWaitableKind(TypedArrayKind kind);
 Value* toIndex(IContext* ctx, Value* v, size_t& out) {
     Value* nv = detail::toNumberValue(ctx, v);
     if (detail::isErrorValue(nv)) return nv;
-    const double n = static_cast<NumberData*>(nv->data())->value;
+    const double n = detail::numberValue(nv);
     // ToIndex：NaN → 0，再检查 0..2^53-1。
     if (std::isnan(n)) {
         out = 0;
@@ -284,7 +284,7 @@ Value* atomicsIsLockFree(IContext* ctx, Value* /*self*/, size_t argc,
                          Value* argv[]) {
     Value* nv = detail::toNumberValue(ctx, argOrUndefined(ctx, argc, argv, 0));
     if (detail::isErrorValue(nv)) return nv;
-    const double n = static_cast<NumberData*>(nv->data())->value;
+    const double n = detail::numberValue(nv);
     if (std::isnan(n) || n <= 0.0 || !std::isfinite(n)) {
         return ctx->createBoolean(false);
     }
@@ -379,7 +379,7 @@ Value* waitAsyncTimeout(IContext* ctx, Value*, size_t, Value*[]) {
         return ctx->createUndefined();
     }
     const uint64_t id = static_cast<uint64_t>(
-        static_cast<NumberData*>(idValue->data())->value);
+        detail::numberValue(idValue));
     std::shared_ptr<AsyncWaiter> w;
     {
         std::lock_guard<std::mutex> lock(g_asyncWaitersMutex);
@@ -430,7 +430,7 @@ Value* atomicsWait(IContext* ctx, Value* /*self*/, size_t argc, Value* argv[]) {
     if (argc > 3 && argv[3]->type()->kind() != TypeKind::Undefined) {
         Value* nv = detail::toNumberValue(ctx, argv[3]);
         if (detail::isErrorValue(nv)) return nv;
-        const double n = static_cast<NumberData*>(nv->data())->value;
+        const double n = detail::numberValue(nv);
         if (!std::isnan(n)) timeoutMs = n < 0.0 ? 0.0 : n;
     }
 
@@ -499,7 +499,7 @@ Value* atomicsNotify(IContext* ctx, Value* /*self*/, size_t argc,
     if (argc > 2 && argv[2]->type()->kind() != TypeKind::Undefined) {
         Value* nv = detail::toNumberValue(ctx, argv[2]);
         if (detail::isErrorValue(nv)) return nv;
-        const double n = static_cast<NumberData*>(nv->data())->value;
+        const double n = detail::numberValue(nv);
         if (std::isnan(n) || n <= 0.0) {
             count = 0;
         } else if (!std::isinf(n)) {
@@ -580,7 +580,7 @@ Value* atomicsWaitAsync(IContext* ctx, Value* /*self*/, size_t argc,
     if (argc > 3 && argv[3]->type()->kind() != TypeKind::Undefined) {
         Value* nv = detail::toNumberValue(ctx, argv[3]);
         if (detail::isErrorValue(nv)) return nv;
-        const double n = static_cast<NumberData*>(nv->data())->value;
+        const double n = detail::numberValue(nv);
         if (!std::isnan(n)) timeoutMs = n < 0.0 ? 0.0 : n;
     }
 

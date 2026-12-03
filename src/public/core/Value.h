@@ -26,9 +26,18 @@ namespace neo::core {
 class IType;
 
 // 语言的值单元。GC 创建并持有所有权；可达性由 GC 从 global 作用域树标记。
+//
+// 负载有两种形态（立即数化 L2）：
+//   - 装箱：payload_.data 指向 IData（NumberData/StringData/ObjectData/…）；
+//   - 内联：payload_.number 直接持 double（仅 Number 临时值），data() 返回 nullptr。
+// 内联标记复用 scopeRef_ 的空闲位，Value 仍为 32 字节。
 class Value {
     IType* type_;          // meta：类型描述（单例/共享，GC 不管理 Type 生命周期）
-    IData* data_;          // data：数据负载（引用计数管理，ADR-015）
+    union Payload {
+        IData* data;       // 装箱负载（引用计数管理，ADR-015）
+        double number;     // 内联 number 负载
+        Payload() : data(nullptr) {}
+    } payload_;
     int   pinRef_ = 0;     // 手工钉住计数（>0 即额外 GC 根，ADR-044）
     // 被 Scope::values_ 登记的出现次数（ADR-065 两域所有权）。
     // 仅作 popScope 提前释放的提示，不参与 GC 根判定。
@@ -37,6 +46,8 @@ class Value {
 public:
     // 构造时 data->ref++（建立"Value 指向 data"引用关系）
     Value(IType* type, IData* data);
+    // 内联 number 构造：不分配 data，payload_.number 直接持值。
+    Value(IType* type, double number);
     // 析构时 data->ref--（不销毁 data；data 由 GC sweep 在 ref 归 0 时释放）
     ~Value();
 
@@ -46,8 +57,18 @@ public:
     Value& operator=(Value&&) = delete;
 
     IType* type() const { return type_; }
-    IData* data() const { return data_; }
+    // 内联值没有 data（返回 nullptr）；装箱值返回其负载。
+    IData* data() const { return inlinePrimitive() ? nullptr : payload_.data; }
     int   pinRef() const { return pinRef_; }
+
+    // —— 内联 number 负载（立即数化 L2）——
+    bool inlinePrimitive() const { return (scopeRef_ & kInlineBit) != 0; }
+    double inlineNumber() const { return payload_.number; }
+    // 仅用于以 nullptr data 构造后的 Value；写入内联负载并置标记位。
+    void setInlineNumber(double number) {
+        payload_.number = number;
+        scopeRef_ |= kInlineBit;
+    }
 
     // 手工钉住/解除（ADR-044）：>0 时该 Value 是 GC 根，与作用域树可达性无关。
     // 供调度器（Task::entity）等 GC 图之外的强引用使用。
@@ -57,10 +78,11 @@ public:
     // 作用域登记计数（ADR-065）：Scope::add 递增、remove 递减。
     // 最高位借作 dead 标记（popScope 已析构、等待 GC 释放内存），
     // 次高位借作 gcOwned 标记（所有权已转移给 GC；未标记 = C++ 拥有），
-    // 使 Value 保持 32 字节布局。
+    // 再次高位借作 inline 标记（负载为内联 number），使 Value 保持 32 字节布局。
     static constexpr uint32_t kDeadBit = 0x80000000u;
     static constexpr uint32_t kGcOwnedBit = 0x40000000u;
-    static constexpr uint32_t kFlagMask = kDeadBit | kGcOwnedBit;
+    static constexpr uint32_t kInlineBit = 0x20000000u;
+    static constexpr uint32_t kFlagMask = kDeadBit | kGcOwnedBit | kInlineBit;
     bool dead() const { return (scopeRef_ & kDeadBit) != 0; }
     void markDead() { scopeRef_ |= kDeadBit; }
     // 所有权：true = 已登记进 GC（GC 负责回收）；false = C++ 拥有。
@@ -81,6 +103,7 @@ public:
     // 旧 data ref--，新 data ref++，type_ 和 data_ 同时替换。
     // Value 本体不变（指针地址不变），仅内部 meta+data 被替换。
     // 返回旧 data（调用方交给 gc->releaseData 回收；ref 归 0 才真正释放）。
+    // 目标必须是装箱 Value（绑定槽）；内联临时值不可原地改写。
     IData* replaceMeta(IType* type, IData* data);
 
     // GC 标记内部用：markEpoch 是「最近一次标记到本 Value 的 GC 代数」。
@@ -93,6 +116,9 @@ public:
 private:
     uint64_t markEpoch_ = 0;  // 最近一次标记的 GC 代数（0 = 从未标记）
 };
+
+// 内联标记复用 scopeRef_ 空闲位，Value 必须保持 32 字节（缓存/内存预算）。
+static_assert(sizeof(Value) == 32, "Value must stay 32 bytes");
 
 // 借用值的临时 GC 根（ADR-065 §5）：C++ 局部变量不是 GC 根，从 VM 栈 / 作用域
 // 弹出后跨「可能触发分配」的调用（getProperty / call / binaryOp…）持有的值，

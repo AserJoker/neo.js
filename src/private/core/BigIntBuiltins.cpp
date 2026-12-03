@@ -93,7 +93,7 @@ Value* toBigIntValue(IContext* ctx, Value* v, Value*& out) {
 Value* toIndexValue(IContext* ctx, Value* v, uint64_t& out) {
     Value* n = detail::toNumberValue(ctx, v);
     if (detail::isErrorValue(n)) return n;
-    double d = static_cast<NumberData*>(n->data())->value;
+    double d = detail::numberValue(n);
     if (std::isnan(d)) d = 0.0;
     d = std::trunc(d);
     if (d < 0.0 || d > 9007199254740991.0) {
@@ -118,7 +118,7 @@ Value* bigintCtor(IContext* ctx, Value* /*self*/, size_t argc, Value* argv[]) {
     if (prim->type()->kind() == TypeKind::Number) {
         neo::bigint::BigInt converted;
         if (!neo::bigint::BigInt::fromDouble(
-                static_cast<NumberData*>(prim->data())->value, converted)) {
+                detail::numberValue(prim), converted)) {
             return detail::rangeError(
                 ctx,
                 "The number cannot be converted to a BigInt because it is not an integer");
@@ -141,7 +141,7 @@ Value* bigintToString(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
     if (argc > 0 && argv[0]->type()->kind() != TypeKind::Undefined) {
         Value* n = detail::toNumberValue(ctx, argv[0]);
         if (detail::isErrorValue(n)) return n;
-        double d = static_cast<NumberData*>(n->data())->value;
+        double d = detail::numberValue(n);
         if (std::isnan(d)) d = 0.0;
         d = std::trunc(d);
         if (d < 2.0 || d > 36.0) {

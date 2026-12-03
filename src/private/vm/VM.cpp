@@ -48,7 +48,7 @@ Value* readArrayElements(IContext* ctx, Value* array,
     if (detail::isErrorValue(lengthValue)) return lengthValue;
     Value* lengthNumber = ctx->toNumber(lengthValue);
     if (detail::isErrorValue(lengthNumber)) return lengthNumber;
-    double length = static_cast<neo::core::NumberData*>(lengthNumber->data())->value;
+    double length = neo::core::detail::numberValue(lengthNumber);
     if (length <= 0.0) return nullptr;
     const size_t count = static_cast<size_t>(length);
     out.reserve(count);
@@ -299,7 +299,7 @@ void VM::auditStack(const char* where) const {
         if (v == nullptr) continue;
         assert(!v->dead() && "VM stack holds dead value");
         assert(v->pinRef() > 0 && "VM stack value missing its stack ref");
-        if (!v->gcOwned()) {
+        if (!v->gcOwned() && v->data() != nullptr) {
             StackChildCounter counter;
             v->data()->enumerateChildren(&counter);
             assert(counter.count == 0 &&
@@ -1942,7 +1942,7 @@ Value* VM::opArrayGrow() {
     if (detail::isErrorValue(lengthValue)) return fail(lengthValue);
     Value* lengthNumber = ctx_->toNumber(lengthValue);
     if (detail::isErrorValue(lengthNumber)) return fail(lengthNumber);
-    double length = static_cast<neo::core::NumberData*>(lengthNumber->data())->value;
+    double length = neo::core::detail::numberValue(lengthNumber);
     Value* newLength = ctx_->createNumber(length + 1.0);
     Value* result = ctx_->setProperty(array, "length", newLength);
     if (detail::isErrorValue(result)) return fail(result);

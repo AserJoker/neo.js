@@ -134,7 +134,7 @@ Value* awaitFulfilled(IContext* ctx, Value*, size_t argc, Value* argv[]) {
     Value* kindV = captured(ctx, "__kind");
     AsyncGeneratorData* ag = asAsyncGenerator(gen);
     if (ag == nullptr || kindV == nullptr) return undefinedOf(ctx);
-    int kind = static_cast<int>(static_cast<NumberData*>(kindV->data())->value);
+    int kind = static_cast<int>(detail::numberValue(kindV));
     Value* v = argc > 0 ? argv[0] : undefinedOf(ctx);
 
     if (kind == 0) {
@@ -160,7 +160,7 @@ Value* awaitRejected(IContext* ctx, Value*, size_t argc, Value* argv[]) {
     Value* kindV = captured(ctx, "__kind");
     AsyncGeneratorData* ag = asAsyncGenerator(gen);
     if (ag == nullptr || kindV == nullptr) return undefinedOf(ctx);
-    int kind = static_cast<int>(static_cast<NumberData*>(kindV->data())->value);
+    int kind = static_cast<int>(detail::numberValue(kindV));
     Value* reason = argc > 0 ? argv[0] : undefinedOf(ctx);
     Value* delegate = captured(ctx, "__delegate");
 
