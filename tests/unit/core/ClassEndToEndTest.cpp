@@ -56,7 +56,7 @@ struct Fixture {
     std::unique_ptr<IContext> ctx = createContext(alloc.get(), &console);
 };
 
-double numOf(Value* v) { return static_cast<NumberData*>(v->data())->value; }
+double numOf(Value* v) { return neo::core::detail::numberValue(v); }
 const std::string& strOf(Value* v) { return static_cast<StringData*>(v->data())->value; }
 bool boolOf(Value* v) { return static_cast<BooleanData*>(v->data())->value; }
 

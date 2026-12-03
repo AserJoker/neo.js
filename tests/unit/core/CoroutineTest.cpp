@@ -64,7 +64,7 @@ struct Fixture {
 };
 
 double num(Value* v) {
-    return static_cast<NumberData*>(v->data())->value;
+    return neo::core::detail::numberValue(v);
 }
 
 // 三阶段状态机：

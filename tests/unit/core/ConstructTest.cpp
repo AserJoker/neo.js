@@ -200,7 +200,7 @@ TEST(ConstructTest, ConstructReturnsThisWhenNativeReturnsUndefined) {
     EXPECT_EQ(obj->type()->kind(), TypeKind::Object);
     // 构造函数在 this 上写的属性保留
     EXPECT_DOUBLE_EQ(
-        static_cast<NumberData*>(ctx->getProperty(obj, "x")->data())->value, 42.0);
+        neo::core::detail::numberValue(ctx->getProperty(obj, "x")), 42.0);
 }
 
 TEST(ConstructTest, ConstructUsesReturnedObject) {

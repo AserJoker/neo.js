@@ -77,7 +77,7 @@ std::string text(Value* v) {
 }
 
 double numOf(Value* v) {
-    return static_cast<neo::core::NumberData*>(v->data())->value;
+    return neo::core::detail::numberValue(v);
 }
 
 bool isException(Value* v) {

@@ -83,7 +83,7 @@ Value* lookupOut(Fixture& f) { return f.ctx->root()->lookupChain("out"); }
 
 double numberOf(Value* v) {
     EXPECT_EQ(v->type()->kind(), TypeKind::Number);
-    return static_cast<NumberData*>(v->data())->value;
+    return neo::core::detail::numberValue(v);
 }
 
 std::string stringOf(Value* v) {

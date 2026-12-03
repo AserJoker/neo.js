@@ -204,7 +204,7 @@ TEST(FunctionTest, CallReturnsNativeResult) {
 
     ASSERT_NE(result, nullptr);
     EXPECT_EQ(result->type()->kind(), TypeKind::Number);
-    EXPECT_DOUBLE_EQ(static_cast<NumberData*>(result->data())->value, 2.0);
+    EXPECT_DOUBLE_EQ(neo::core::detail::numberValue(result), 2.0);
 }
 
 TEST(FunctionTest, CallPassesArguments) {
@@ -242,7 +242,7 @@ TEST(FunctionTest, CallNoArgs) {
     Value* fn = ctx->createNativeFunction(argcFn, 0);
     Value* result = ctx->call(fn, nullptr, 0, nullptr);
 
-    EXPECT_DOUBLE_EQ(static_cast<NumberData*>(result->data())->value, 0.0);
+    EXPECT_DOUBLE_EQ(neo::core::detail::numberValue(result), 0.0);
 }
 
 TEST(FunctionTest, CallPropagatesException) {
@@ -295,7 +295,7 @@ TEST(FunctionTest, MinArgcMoreArgsOk) {
     Value* args[] = {ctx->createNumber(1), ctx->createNumber(2), ctx->createNumber(3)};
     Value* result = ctx->call(fn, nullptr, 3, args);
 
-    EXPECT_DOUBLE_EQ(static_cast<NumberData*>(result->data())->value, 3.0);
+    EXPECT_DOUBLE_EQ(neo::core::detail::numberValue(result), 3.0);
 }
 
 // ===== 非函数类型调用 =====
@@ -369,9 +369,9 @@ TEST(FunctionTest, ArithmeticUsesToPrimitive) {
     EXPECT_EQ(static_cast<StringData*>(sum->data())->value,
               "function () { [native code] }1");
     // 算术按 ToNumber(源码字符串) = NaN
-    EXPECT_TRUE(std::isnan(static_cast<NumberData*>(ctx->sub(fn, num)->data())->value));
-    EXPECT_TRUE(std::isnan(static_cast<NumberData*>(ctx->mul(fn, num)->data())->value));
-    EXPECT_TRUE(std::isnan(static_cast<NumberData*>(ctx->div(fn, num)->data())->value));
+    EXPECT_TRUE(std::isnan(neo::core::detail::numberValue(ctx->sub(fn, num))));
+    EXPECT_TRUE(std::isnan(neo::core::detail::numberValue(ctx->mul(fn, num))));
+    EXPECT_TRUE(std::isnan(neo::core::detail::numberValue(ctx->div(fn, num))));
     // toString 走 ToPrimitive(STRING)
     EXPECT_EQ(static_cast<StringData*>(ctx->toString(fn)->data())->value,
               "function () { [native code] }");
@@ -731,7 +731,7 @@ TEST(FunctionTest, ClosureVariableVisibleDuringCall) {
 
     Value* result = ctx->call(fn, nullptr, 0, nullptr);
     ASSERT_EQ(result->type()->kind(), TypeKind::Number);
-    EXPECT_DOUBLE_EQ(static_cast<NumberData*>(result->data())->value, 99.0);
+    EXPECT_DOUBLE_EQ(neo::core::detail::numberValue(result), 99.0);
 }
 
 // ===== 返回值归属时机 / 栈平衡 / Fatal 透传（ADR-022 §3/§4）=====
@@ -769,7 +769,7 @@ TEST(FunctionTest, CallBalancesUnbalancedNativeStack) {
 
     // native 多 push 的两层被循环 pop 平衡，current 恢复
     EXPECT_EQ(ctx->current(), currentBefore);
-    EXPECT_DOUBLE_EQ(static_cast<NumberData*>(result->data())->value, 7.0);
+    EXPECT_DOUBLE_EQ(neo::core::detail::numberValue(result), 7.0);
 }
 
 TEST(FunctionTest, CallFatalSkipsRestoreAndStackBalance) {
@@ -801,7 +801,7 @@ TEST(FunctionTest, CallResultSurvivesExecScopeDestroy) {
     ASSERT_NE(result, nullptr);
     ctx->gc()->collect();
     EXPECT_EQ(result->type()->kind(), TypeKind::Number);
-    EXPECT_DOUBLE_EQ(static_cast<NumberData*>(result->data())->value, 99.0);
+    EXPECT_DOUBLE_EQ(neo::core::detail::numberValue(result), 99.0);
 }
 
 TEST(FunctionTest, FunctionDataCloneSharesData) {

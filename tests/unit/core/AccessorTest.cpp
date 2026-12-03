@@ -48,7 +48,7 @@ public:
 };
 
 double numOf(Value* v) {
-    return static_cast<NumberData*>(v->data())->value;
+    return neo::core::detail::numberValue(v);
 }
 
 // 记录 getter/setter 收到的 this

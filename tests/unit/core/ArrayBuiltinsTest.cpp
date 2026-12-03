@@ -52,7 +52,7 @@ public:
     void flush() override {}
 };
 
-double numOf(Value* v) { return static_cast<NumberData*>(v->data())->value; }
+double numOf(Value* v) { return neo::core::detail::numberValue(v); }
 const std::string& strOf(Value* v) { return static_cast<StringData*>(v->data())->value; }
 ArrayData* dataOf(Value* v) { return static_cast<ArrayData*>(v->data()); }
 

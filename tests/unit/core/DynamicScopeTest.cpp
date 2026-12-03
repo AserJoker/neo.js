@@ -49,7 +49,7 @@ struct Fixture {
     std::unique_ptr<IContext> ctx = createContext(alloc.get(), &console);
 };
 
-double numOf(Value* v) { return static_cast<NumberData*>(v->data())->value; }
+double numOf(Value* v) { return neo::core::detail::numberValue(v); }
 
 // 模拟函数体读取自由变量 x：沿 current 链查找（execScope → closureScope → 环境链）。
 Value* readX(IContext* ctx, Value*, size_t, Value*[]) {

@@ -75,7 +75,7 @@ struct Fixture {
     }
 };
 
-double num(Value* v) { return static_cast<NumberData*>(v->data())->value; }
+double num(Value* v) { return neo::core::detail::numberValue(v); }
 bool flag(Value* v) { return neo::core::detail::toBoolean(v); }
 
 // 每个 case 开头检查注入信号（ADR-045 §8.1）。

@@ -80,7 +80,7 @@ struct Fixture {
     }
 };
 
-double num(Value* v) { return static_cast<NumberData*>(v->data())->value; }
+double num(Value* v) { return neo::core::detail::numberValue(v); }
 
 Value* rejectedPromise(IContext* ctx, Value* reason) {
     PromiseCapability cap;

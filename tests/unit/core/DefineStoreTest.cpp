@@ -640,7 +640,7 @@ TEST(MutableTest, SameValueDifferentBindingMutability) {
 
     ctx->popScope();
     EXPECT_DOUBLE_EQ(
-        static_cast<NumberData*>(ctx->current()->lookup("x")->data())->value,
+        neo::core::detail::numberValue(ctx->current()->lookup("x")),
         1.0);
 }
 
@@ -755,7 +755,7 @@ TEST(TdzTest, InitializeConstThenStoreIsTypeError) {
     Value* slot = ctx->define("c", ctx->createUninitialized(), false, false);
     Value* initialized = ctx->initialize("c", ctx->createNumber(1.0));
     EXPECT_EQ(initialized, slot);
-    EXPECT_DOUBLE_EQ(static_cast<NumberData*>(slot->data())->value, 1.0);
+    EXPECT_DOUBLE_EQ(neo::core::detail::numberValue(slot), 1.0);
 
     Value* read = ctx->load("c");
     EXPECT_EQ(read, slot);
@@ -763,7 +763,7 @@ TEST(TdzTest, InitializeConstThenStoreIsTypeError) {
     Value* write = ctx->store("c", ctx->createNumber(2.0));
     ASSERT_EQ(write->type()->kind(), TypeKind::Exception);
     EXPECT_EQ(errorName(ctx.get(), write), "TypeError");
-    EXPECT_DOUBLE_EQ(static_cast<NumberData*>(slot->data())->value, 1.0);
+    EXPECT_DOUBLE_EQ(neo::core::detail::numberValue(slot), 1.0);
 }
 
 TEST(TdzTest, InitializeLetThenStoreSucceeds) {
@@ -777,7 +777,7 @@ TEST(TdzTest, InitializeLetThenStoreSucceeds) {
 
     Value* result = ctx->store("v", ctx->createNumber(2.0));
     EXPECT_EQ(result, slot);
-    EXPECT_DOUBLE_EQ(static_cast<NumberData*>(slot->data())->value, 2.0);
+    EXPECT_DOUBLE_EQ(neo::core::detail::numberValue(slot), 2.0);
 }
 
 TEST(TdzTest, InitializeTwiceIsError) {

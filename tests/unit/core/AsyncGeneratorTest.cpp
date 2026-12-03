@@ -94,7 +94,7 @@ struct Fixture {
     }
 };
 
-double num(Value* v) { return static_cast<NumberData*>(v->data())->value; }
+double num(Value* v) { return neo::core::detail::numberValue(v); }
 bool flag(Value* v) { return neo::core::detail::toBoolean(v); }
 
 bool handleInjected(CoroutineData* co, Value** out) {

@@ -133,7 +133,7 @@ TEST(FunctionConstructibleTest, BoundConstructibleFunctionForwardsToTarget) {
     // 前置实参已传入
     Value* first = f.ctx->getProperty(obj, "__first");
     ASSERT_EQ(first->type()->kind(), TypeKind::Number);
-    EXPECT_DOUBLE_EQ(static_cast<neo::core::NumberData*>(first->data())->value, 7.0);
+    EXPECT_DOUBLE_EQ(neo::core::detail::numberValue(first), 7.0);
 }
 
 TEST(FunctionConstructibleTest, NonFunctionBoundTargetIsNotConstructible) {

@@ -212,7 +212,7 @@ TEST(InstanceOfTest, CustomHasInstanceReceivesValueAsArgument) {
     Value* handler = f.ctx->createNativeFunction(
         [](IContext* c, Value*, size_t argc, Value* argv[]) {
             bool same = argc == 1 && argv[0]->type()->kind() == TypeKind::Number &&
-                        static_cast<neo::core::NumberData*>(argv[0]->data())->value == 42.0;
+                        neo::core::detail::numberValue(argv[0]) == 42.0;
             return c->createBoolean(same);
         }, 1);
     f.ctx->defineProperty(target, f.ctx->getWellKnownSymbol(neo::core::WellKnownSymbol::HasInstance),

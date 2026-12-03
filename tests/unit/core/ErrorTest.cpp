@@ -339,7 +339,7 @@ TEST(ErrorTest, CustomPropertiesWork) {
     f.ctx->setProperty(err, "code", f.ctx->createNumber(404));
     Value* code = f.ctx->getProperty(err, "code");
     ASSERT_EQ(code->type()->kind(), TypeKind::Number);
-    EXPECT_DOUBLE_EQ(static_cast<neo::core::NumberData*>(code->data())->value, 404.0);
+    EXPECT_DOUBLE_EQ(neo::core::detail::numberValue(code), 404.0);
     EXPECT_TRUE(isEnumerable(f.ctx.get(), err, "code"));
 }
 
@@ -488,7 +488,7 @@ TEST(ErrorTest, AggregateErrorCollectsErrorsFromIterable) {
     auto* d = static_cast<neo::core::ArrayData*>(stored->data());
     ASSERT_EQ(d->length(), 2u);
     EXPECT_EQ(str(d->elementAt(0)), "a");
-    EXPECT_DOUBLE_EQ(static_cast<neo::core::NumberData*>(d->elementAt(1)->data())->value,
+    EXPECT_DOUBLE_EQ(neo::core::detail::numberValue(d->elementAt(1)),
                      2.0);
     // errors 是实例自有属性，原型上没有
     EXPECT_FALSE(neo::test::hasProperty(f.ctx, f.ctx->getProperty(fn, "prototype"), "errors"));

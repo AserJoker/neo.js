@@ -59,7 +59,7 @@ struct Fixture {
 
 Value* noop(IContext* ctx, Value*, size_t, Value*[]) { return ctx->createUndefined(); }
 
-double numOf(Value* v) { return static_cast<NumberData*>(v->data())->value; }
+double numOf(Value* v) { return neo::core::detail::numberValue(v); }
 const std::string& strOf(Value* v) { return static_cast<StringData*>(v->data())->value; }
 
 Value* toStringOf(IContext* ctx, Value* fn) {
