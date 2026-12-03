@@ -52,7 +52,7 @@ struct Fixture {
 };
 
 double num(Value* v) {
-    return static_cast<neo::core::NumberData*>(v->data())->value;
+    return neo::core::detail::numberValue(v);
 }
 bool flag(Value* v) {
     return static_cast<neo::core::BooleanData*>(v->data())->value;
@@ -318,6 +318,41 @@ TEST(OperatorTest, ArithmeticDelegatesToExistingOps) {
     Value* cat = f.ctx->binaryOp(BinaryOperator::Add, f.ctx->createString("a"),
                                  f.ctx->createNumber(1));
     EXPECT_EQ(text(cat), "a1");
+}
+
+// —— 立即数化 L2：内联 number 负载 ——
+
+TEST(OperatorTest, InlineNumberPreservesSpecialValues) {
+    Fixture f;
+    // 非小整数临时值走内联：-0 / NaN / Infinity 均原样保存。
+    Value* negZero = f.ctx->createEphemeralNumber(-0.0);
+    EXPECT_TRUE(negZero->inlinePrimitive());
+    EXPECT_EQ(negZero->data(), nullptr);
+    EXPECT_EQ(num(negZero), 0.0);
+    EXPECT_TRUE(std::signbit(num(negZero)));
+
+    Value* nan = f.ctx->createEphemeralNumber(std::nan(""));
+    EXPECT_TRUE(nan->inlinePrimitive());
+    EXPECT_TRUE(std::isnan(num(nan)));
+
+    Value* inf = f.ctx->createEphemeralNumber(INFINITY);
+    EXPECT_TRUE(inf->inlinePrimitive());
+    EXPECT_EQ(num(inf), INFINITY);
+}
+
+TEST(OperatorTest, InlineNumberBoxesWhenStored) {
+    Fixture f;
+    Value* boxed = f.ctx->createNumber(1000.0);
+    EXPECT_FALSE(boxed->inlinePrimitive());
+    EXPECT_NE(boxed->data(), nullptr);
+    // 内联结果落盘（绑定槽）后物化为 NumberData，可被 replaceMeta 改写。
+    Value* slot = f.ctx->define("x", f.ctx->createEphemeralNumber(1000.5));
+    ASSERT_NE(slot, nullptr);
+    EXPECT_FALSE(slot->inlinePrimitive());
+    EXPECT_DOUBLE_EQ(num(slot), 1000.5);
+    Value* stored = f.ctx->store("x", f.ctx->createEphemeralNumber(2000.5));
+    ASSERT_NE(stored, nullptr);
+    EXPECT_DOUBLE_EQ(num(stored), 2000.5);
 }
 
 }  // namespace

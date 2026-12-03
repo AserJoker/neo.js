@@ -141,8 +141,8 @@ TEST(ObjectStaticsTest, FromEntries) {
     Value* result = f.callStatic("fromEntries", 1, args);
     ASSERT_FALSE(isError(result));
     EXPECT_EQ(strOf(f.ctx->getProperty(result, "a")), "<not string>");
-    EXPECT_EQ(static_cast<NumberData*>(f.ctx->getProperty(result, "a")->data())->value,
+    EXPECT_EQ(neo::core::detail::numberValue(f.ctx->getProperty(result, "a")),
               1.0);
-    EXPECT_EQ(static_cast<NumberData*>(f.ctx->getProperty(result, "b")->data())->value,
+    EXPECT_EQ(neo::core::detail::numberValue(f.ctx->getProperty(result, "b")),
               2.0);
 }

@@ -47,7 +47,7 @@ public:
     void flush() override {}
 };
 
-double numOf(Value* v) { return static_cast<NumberData*>(v->data())->value; }
+double numOf(Value* v) { return neo::core::detail::numberValue(v); }
 
 // 造 [1, 2, 3]
 Value* makeArray(IContext* ctx, size_t n) {

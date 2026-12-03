@@ -64,7 +64,7 @@ struct Fixture {
     }
 };
 
-double numOf(Value* v) { return static_cast<NumberData*>(v->data())->value; }
+double numOf(Value* v) { return neo::core::detail::numberValue(v); }
 
 bool isError(Value* v) {
     return v != nullptr && (v->type()->kind() == TypeKind::Exception ||

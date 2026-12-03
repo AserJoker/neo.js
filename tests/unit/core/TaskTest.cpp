@@ -62,7 +62,7 @@ public:
     void advance(uint64_t ms) { now += ms; }
 };
 
-double numOf(Value* v) { return static_cast<NumberData*>(v->data())->value; }
+double numOf(Value* v) { return neo::core::detail::numberValue(v); }
 const std::string& strOf(Value* v) { return static_cast<StringData*>(v->data())->value; }
 
 // native 函数无捕获，且任务执行器以 undefined 为 this，故测试数据经函数的
@@ -79,7 +79,7 @@ Value* countingFn(IContext* ctx, double result) {
     Value* fn = ctx->createNativeFunction(
         [](IContext* c, Value*, size_t, Value*[]) {
             Value* n = c->current()->lookupChain("__calls");
-            double calls = static_cast<NumberData*>(n->data())->value + 1.0;
+            double calls = neo::core::detail::numberValue(n) + 1.0;
             c->store("__calls", c->createNumber(calls));
             return c->current()->lookupChain("__result");
         },

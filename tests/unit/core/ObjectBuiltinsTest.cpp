@@ -59,7 +59,7 @@ std::string strOf(Value* v) {
 }
 
 double numOf(Value* v) {
-    return static_cast<NumberData*>(v->data())->value;
+    return neo::core::detail::numberValue(v);
 }
 
 Value* globalOf(IContext* ctx, const char* name) {
@@ -474,7 +474,7 @@ TEST(ObjectBuiltinsTest, FunctionProtoApplyWithArrayLike) {
     Value* args[2] = {ctx->createNull(), arr};
     Value* r = ctx->call(applyFn, fn, 2, args);
     ASSERT_EQ(r->type()->kind(), TypeKind::Number);
-    EXPECT_DOUBLE_EQ(static_cast<neo::core::NumberData*>(r->data())->value, 2.0);
+    EXPECT_DOUBLE_EQ(neo::core::detail::numberValue(r), 2.0);
 
     // 类数组对象（有 length 与索引）同样展开
     Value* arrayLike = ctx->createObject();
@@ -485,7 +485,7 @@ TEST(ObjectBuiltinsTest, FunctionProtoApplyWithArrayLike) {
     Value* args2[2] = {ctx->createNull(), arrayLike};
     Value* r2 = ctx->call(applyFn, fn, 2, args2);
     ASSERT_EQ(r2->type()->kind(), TypeKind::Number);
-    EXPECT_DOUBLE_EQ(static_cast<neo::core::NumberData*>(r2->data())->value, 3.0);
+    EXPECT_DOUBLE_EQ(neo::core::detail::numberValue(r2), 3.0);
 }
 
 TEST(ObjectBuiltinsTest, FunctionProtoApplyRejectsPrimitiveArgs) {
@@ -584,12 +584,12 @@ TEST(ObjectBuiltinsTest, FunctionProtoBindPrependsArgs) {
     Value* callArgs[2] = {ctx->createNumber(2), ctx->createNumber(3)};
     Value* r = ctx->call(bound, nullptr, 2, callArgs);
     ASSERT_EQ(r->type()->kind(), TypeKind::Number);
-    EXPECT_DOUBLE_EQ(static_cast<neo::core::NumberData*>(r->data())->value, 3.0);
+    EXPECT_DOUBLE_EQ(neo::core::detail::numberValue(r), 3.0);
 
     // length = max(0, target.length - boundArgs) = max(0, 0 - 1) = 0
     Value* len = ctx->getProperty(bound, "length");
     ASSERT_EQ(len->type()->kind(), TypeKind::Number);
-    EXPECT_DOUBLE_EQ(static_cast<neo::core::NumberData*>(len->data())->value, 0.0);
+    EXPECT_DOUBLE_EQ(neo::core::detail::numberValue(len), 0.0);
 }
 
 // ===== 原型链上的方法可被实例访问 =====

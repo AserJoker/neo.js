@@ -145,7 +145,7 @@ Value* g_importedValue = nullptr;
 Value* g_importResult = nullptr;
 Value* g_storeResult = nullptr;
 
-double numOf(Value* v) { return static_cast<NumberData*>(v->data())->value; }
+double numOf(Value* v) { return neo::core::detail::numberValue(v); }
 std::string strOf(Value* v) { return static_cast<StringData*>(v->data())->value; }
 
 // 先导出再 store：属性持有槽位 Value*，store 原地替换 meta+data。

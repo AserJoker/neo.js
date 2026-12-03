@@ -50,7 +50,7 @@ struct Fixture {
     std::unique_ptr<IContext> ctx = createContext(alloc.get(), &console);
 };
 
-double numOf(Value* v) { return static_cast<NumberData*>(v->data())->value; }
+double numOf(Value* v) { return neo::core::detail::numberValue(v); }
 
 Value* noop(IContext* ctx, Value*, size_t, Value*[]) { return ctx->createUndefined(); }
 Value* initOne(IContext* ctx, Value*, size_t, Value*[]) { return ctx->createNumber(1); }

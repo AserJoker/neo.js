@@ -53,7 +53,7 @@ public:
     void flush() override {}
 };
 
-double numOf(Value* v) { return static_cast<NumberData*>(v->data())->value; }
+double numOf(Value* v) { return neo::core::detail::numberValue(v); }
 const std::string& strOf(Value* v) { return static_cast<StringData*>(v->data())->value; }
 
 // 造一个带 valueOf/toString 的对象（返回固定原始值）。
@@ -65,7 +65,7 @@ Value* makeObject(IContext* ctx, double num, const std::string& str) {
             Value* n = c->getProperty(self, "__num");
             Value* cnt = c->getProperty(self, "__voc");
             c->setProperty(self, "__voc", c->createNumber(
-                static_cast<NumberData*>(cnt->data())->value + 1));
+                neo::core::detail::numberValue(cnt) + 1));
             return n;
         },
         0);
@@ -74,7 +74,7 @@ Value* makeObject(IContext* ctx, double num, const std::string& str) {
             Value* s = c->getProperty(self, "__str");
             Value* cnt = c->getProperty(self, "__tsc");
             c->setProperty(self, "__tsc", c->createNumber(
-                static_cast<NumberData*>(cnt->data())->value + 1));
+                neo::core::detail::numberValue(cnt) + 1));
             return s;
         },
         0);

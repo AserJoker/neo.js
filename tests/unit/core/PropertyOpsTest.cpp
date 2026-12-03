@@ -253,9 +253,9 @@ TEST(PropertyOpsTest, ObjectArithmeticUsesToPrimitive) {
     ASSERT_EQ(sum->type()->kind(), TypeKind::String);
     EXPECT_EQ(static_cast<StringData*>(sum->data())->value, "[object Object]1");
     // 算术按 ToNumber("[object Object]") = NaN
-    EXPECT_TRUE(std::isnan(static_cast<NumberData*>(ctx->sub(obj, num)->data())->value));
-    EXPECT_TRUE(std::isnan(static_cast<NumberData*>(ctx->mul(obj, num)->data())->value));
-    EXPECT_TRUE(std::isnan(static_cast<NumberData*>(ctx->div(obj, num)->data())->value));
+    EXPECT_TRUE(std::isnan(neo::core::detail::numberValue(ctx->sub(obj, num))));
+    EXPECT_TRUE(std::isnan(neo::core::detail::numberValue(ctx->mul(obj, num))));
+    EXPECT_TRUE(std::isnan(neo::core::detail::numberValue(ctx->div(obj, num))));
     // toString 走 ToPrimitive(STRING)
     EXPECT_EQ(static_cast<StringData*>(ctx->toString(obj)->data())->value,
               "[object Object]");

@@ -60,7 +60,7 @@ public:
     void advance(uint64_t ms) { now += ms; }
 };
 
-double numOf(Value* v) { return static_cast<NumberData*>(v->data())->value; }
+double numOf(Value* v) { return neo::core::detail::numberValue(v); }
 const std::string& strOf(Value* v) { return static_cast<StringData*>(v->data())->value; }
 
 // 把 global 槽位绑进函数闭包（native 无捕获；定时器以 undefined 为 this 调用）
@@ -78,7 +78,7 @@ Value* makeCallback(IContext* ctx) {
     Value* fn = ctx->createNativeFunction(
         [](IContext* c, Value* self, size_t argc, Value* argv[]) {
             Value* n = c->current()->lookupChain("__calls");
-            c->store("__calls", c->createNumber(static_cast<NumberData*>(n->data())->value + 1.0));
+            c->store("__calls", c->createNumber(neo::core::detail::numberValue(n) + 1.0));
             std::string joined;
             for (size_t i = 0; i < argc; ++i) {
                 if (i > 0) joined += ",";

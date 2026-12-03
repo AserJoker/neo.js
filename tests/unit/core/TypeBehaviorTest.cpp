@@ -51,7 +51,7 @@ public:
 
 // 取 number Value 的 double 值
 double numOf(Value* v) {
-    return static_cast<NumberData*>(v->data())->value;
+    return neo::core::detail::numberValue(v);
 }
 
 // 取 string Value 的内容

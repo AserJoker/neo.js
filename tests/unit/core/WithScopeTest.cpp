@@ -52,7 +52,7 @@ struct Fixture {
     std::unique_ptr<IContext> ctx = createContext(alloc.get(), &console);
 };
 
-double numOf(Value* v) { return static_cast<NumberData*>(v->data())->value; }
+double numOf(Value* v) { return neo::core::detail::numberValue(v); }
 
 // with 仅在非严格模式可用；测试默认关闭 global 的 strict 标注。
 void makeSloppy(IContext* ctx) { ctx->global()->clearFlag("strict"); }

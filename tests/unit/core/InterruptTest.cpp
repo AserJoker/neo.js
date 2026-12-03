@@ -148,7 +148,7 @@ TEST(InterruptTest, PayloadKeptAliveWithPinnedInterrupt) {
     // Interrupt 与载荷都存活
     EXPECT_EQ(gc->valueCount(), baseline + 2);
     EXPECT_EQ(asInterrupt(v)->value, payload);
-    EXPECT_DOUBLE_EQ(static_cast<neo::core::NumberData*>(payload->data())->value, 9.0);
+    EXPECT_DOUBLE_EQ(neo::core::detail::numberValue(payload), 9.0);
 
     v->pinRefDec();
     gc->collect();

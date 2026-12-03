@@ -202,7 +202,7 @@ TEST(ObjectTest, SettingExistingKeyDoesNotDuplicateOrder) {
 
     auto* d = static_cast<ObjectData*>(obj->data());
     EXPECT_EQ(d->order.size(), 1u);
-    EXPECT_DOUBLE_EQ(static_cast<NumberData*>(ctx->getProperty(obj, "x")->data())->value, 2.0);
+    EXPECT_DOUBLE_EQ(neo::core::detail::numberValue(ctx->getProperty(obj, "x")), 2.0);
 }
 
 // ===== 描述符特性 =====
@@ -239,7 +239,7 @@ TEST(ObjectTest, SetNonWritablePropertyReturnsException) {
     Value* result = ctx->setProperty(obj, "x", ctx->createNumber(2));
     EXPECT_EQ(result->type()->kind(), TypeKind::Exception);
     // 原值不变
-    EXPECT_DOUBLE_EQ(static_cast<NumberData*>(ctx->getProperty(obj, "x")->data())->value, 1.0);
+    EXPECT_DOUBLE_EQ(neo::core::detail::numberValue(ctx->getProperty(obj, "x")), 1.0);
 }
 
 TEST(ObjectTest, DeleteNonConfigurableReturnsFalse) {
@@ -270,7 +270,7 @@ TEST(ObjectTest, DefineExistingPropertyUpdatesDescriptor) {
     auto* d = static_cast<ObjectData*>(obj->data());
     EXPECT_EQ(d->order.size(), 1u);  // 不重复
     const Property& p = d->properties.at("x");
-    EXPECT_DOUBLE_EQ(static_cast<NumberData*>(p.value->data())->value, 2.0);
+    EXPECT_DOUBLE_EQ(neo::core::detail::numberValue(p.value), 2.0);
     EXPECT_FALSE(p.writable);
 }
 
@@ -301,7 +301,7 @@ TEST(ObjectTest, PrimitiveSetPropertySloppyReturnsRhs) {
     ASSERT_NE(result->type()->kind(), TypeKind::Exception);
     EXPECT_EQ(result->type()->kind(), TypeKind::Number);
     EXPECT_EQ(result->data(), rhs->data());
-    EXPECT_DOUBLE_EQ(static_cast<NumberData*>(result->data())->value, 2.0);
+    EXPECT_DOUBLE_EQ(neo::core::detail::numberValue(result), 2.0);
 }
 
 // 严格作用域：给非 null/undefined 原始值赋属性抛 TypeError。
@@ -403,7 +403,7 @@ TEST(ObjectTest, PropertyValuesSurviveGcWhileObjectAlive) {
     ctx->gc()->collect();
     // obj 被 pin → 标记 → 遍历到属性 value → val 保活
     EXPECT_EQ((ctx->getProperty(obj, "x"))->data(), (val)->data());
-    EXPECT_DOUBLE_EQ(static_cast<NumberData*>(val->data())->value, 42.0);
+    EXPECT_DOUBLE_EQ(neo::core::detail::numberValue(val), 42.0);
 }
 
 // ADR-065 §4：属性/原型存 data-owned 副本，绑定原地改写不影响已存引用。
@@ -429,7 +429,7 @@ TEST(ObjectTest, StoredValuesDoNotAliasBinding) {
     ctx->store("p", ctx->createObject());
 
     EXPECT_DOUBLE_EQ(
-        static_cast<NumberData*>(ctx->getProperty(obj, "x")->data())->value, 1.0);
+        neo::core::detail::numberValue(ctx->getProperty(obj, "x")), 1.0);
     EXPECT_EQ(ctx->getPrototype(child)->data(), protoData);
 }
 
@@ -608,7 +608,7 @@ TEST(ObjectTest, SetCreatesOwnPropertyWhenInheritedWritable) {
     // 在自身上新建，原型不受影响
     EXPECT_EQ((ctx->getProperty(obj, "x"))->data(), (own)->data());
     EXPECT_DOUBLE_EQ(
-        static_cast<NumberData*>(ctx->getProperty(proto, "x")->data())->value, 1.0);
+        neo::core::detail::numberValue(ctx->getProperty(proto, "x")), 1.0);
     auto* d = static_cast<ObjectData*>(obj->data());
     EXPECT_EQ(d->properties.count("x"), 1u);
 }
@@ -855,5 +855,5 @@ TEST(ObjectTest, SymbolKeySurvivesGc) {
     neo::core::PinGuard pinVal(val);
     ctx->gc()->collect();
     EXPECT_EQ((ctx->getProperty(obj, sym))->data(), (val)->data());
-    EXPECT_EQ(static_cast<NumberData*>(val->data())->value, 5.0);
+    EXPECT_EQ(neo::core::detail::numberValue(val), 5.0);
 }

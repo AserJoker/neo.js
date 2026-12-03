@@ -89,7 +89,7 @@ bool isError(Value* v) {
 
 double numOf(Value* v) {
     return v != nullptr && v->type()->kind() == TypeKind::Number
-               ? static_cast<NumberData*>(v->data())->value
+               ? neo::core::detail::numberValue(v)
                : -999.0;
 }
 
@@ -106,26 +106,26 @@ std::string strOf(Value* v) {
 
 Value* doubleCallback(IContext* ctx, Value* /*self*/, size_t argc, Value* argv[]) {
     if (argc == 0) return ctx->createNumber(0);
-    return ctx->createNumber(static_cast<NumberData*>(argv[0]->data())->value * 2.0);
+    return ctx->createNumber(neo::core::detail::numberValue(argv[0]) * 2.0);
 }
 
 Value* keepEvenCallback(IContext* ctx, Value* /*self*/, size_t argc, Value* argv[]) {
     if (argc == 0) return ctx->createBoolean(false);
-    const double n = static_cast<NumberData*>(argv[0]->data())->value;
+    const double n = neo::core::detail::numberValue(argv[0]);
     return ctx->createBoolean(std::fmod(n, 2.0) == 0.0);
 }
 
 Value* addCallback(IContext* ctx, Value* /*self*/, size_t argc, Value* argv[]) {
     if (argc < 2) return ctx->createNumber(0);
-    return ctx->createNumber(static_cast<NumberData*>(argv[0]->data())->value +
-                             static_cast<NumberData*>(argv[1]->data())->value);
+    return ctx->createNumber(neo::core::detail::numberValue(argv[0]) +
+                             neo::core::detail::numberValue(argv[1]));
 }
 
 Value* descendingCallback(IContext* ctx, Value* /*self*/, size_t argc,
                           Value* argv[]) {
     if (argc < 2) return ctx->createNumber(0);
-    return ctx->createNumber(static_cast<NumberData*>(argv[1]->data())->value -
-                             static_cast<NumberData*>(argv[0]->data())->value);
+    return ctx->createNumber(neo::core::detail::numberValue(argv[1]) -
+                             neo::core::detail::numberValue(argv[0]));
 }
 
 }  // namespace

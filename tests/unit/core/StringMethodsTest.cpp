@@ -83,7 +83,7 @@ std::string strOf(Value* v) {
 
 double numOf(Value* v) {
     if (v == nullptr || v->type()->kind() != TypeKind::Number) return -999;
-    return static_cast<NumberData*>(v->data())->value;
+    return neo::core::detail::numberValue(v);
 }
 
 bool boolOf(Value* v) {

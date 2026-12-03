@@ -75,7 +75,7 @@ struct Fixture {
     }
 };
 
-double numOf(Value* v) { return static_cast<NumberData*>(v->data())->value; }
+double numOf(Value* v) { return neo::core::detail::numberValue(v); }
 bool boolOf(Value* v) { return static_cast<BooleanData*>(v->data())->value; }
 std::string strOf(Value* v) { return static_cast<StringData*>(v->data())->value; }
 
