@@ -328,6 +328,7 @@ void MarkSweepGC::collect() {
     // 未标记的 Value：析构（data->ref--）+ 检查 data ref 归 0 则 free(data) + free(value)
     // 用 partition 把存活 Value 移到前面，被回收的移到后面，便于一次性 erase
     size_t write = 0;
+    size_t collected = 0;
     {
         NEO_PERF_SCOPE(gc_sweep);
         for (size_t read = 0; read < values_.size(); ++read) {
@@ -335,27 +336,31 @@ void MarkSweepGC::collect() {
             if (v->dead()) {
                 // popScope 已析构并释放 data，这里只回收 Value 本体内存（留待复用）。
                 freeValues_.push_back(v);
-                ++collectedCount_;
+                ++collected;
                 continue;
             }
             if (v->markEpoch() == epoch) {
                 values_[write++] = v;  // 存活，保留
-            } else {
+                continue;
+            }
+            // 内联 primitive 无 data，~Value() 是 no-op：跳过 out-of-line
+            // 析构调用（回收对象中占比最高的一类）。
+            if (!v->inlinePrimitive()) {
                 // 回收：先记 data 指针，析构 Value（data->ref--），再检查 data ref
                 IData* d = v->data();
                 v->~Value();  // 显式析构（placement new 的对象需显式析构）
-                freeValues_.push_back(v);  // 槽位留待复用，不还给 allocator
                 // data ref 归 0 则释放 data（多 Value 共享 data 时仅最后一次回收才 free）。
-                // 内联 primitive 无 data。
                 if (d != nullptr && d->ref() == 0) {
                     d->~IData();  // 显式析构（data 含 std::string 等需析构的成员，placement new 须显式析构）
                     alloc_->free(d);
                 }
-                ++collectedCount_;
             }
+            freeValues_.push_back(v);  // 槽位留待复用，不还给 allocator
+            ++collected;
         }
         values_.resize(write);
     }
+    collectedCount_ += collected;
     // 回收后抬高阈值留出增长空间，避免「每次分配都触发全量 GC」的 O(n²) 抖动。
     // 必须无条件取 max：存活集可能恰好等于阈值（本轮只回收了个位数），
     // 若仅在 size >= threshold 时抬高，下一轮又立刻触发，退化为逐次全量 GC。
