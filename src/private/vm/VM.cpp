@@ -20,6 +20,7 @@
 #include "core/types/TypeBehavior.h"
 
 #include "bigint/BigInt.h"
+#include "infra/PerfProbe.h"
 
 #include <cassert>
 #include <cstdio>
@@ -27,6 +28,8 @@
 #include <utility>
 
 namespace neo::vm {
+
+NEO_PERF_SLOT(vm_instructions);
 
 namespace detail = neo::core::detail;
 
@@ -858,6 +861,7 @@ Value* VM::execute() {
             return badBytecode("truncated opcode");
         }
         uint16_t op = readU16(bytes.data() + pc_);
+        NEO_PERF_COUNT(vm_instructions);
         if (op >= kOpCodeCount) {
             return badBytecode("unknown opcode");
         }

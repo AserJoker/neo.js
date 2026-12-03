@@ -11,6 +11,7 @@
 #include "core/types/Array.h"
 #include "core/types/PrimitiveWrapper.h"
 #include "core/types/TypeBehavior.h"
+#include "infra/PerfProbe.h"
 
 #include <algorithm>
 #include <cmath>
@@ -18,6 +19,10 @@
 #include <string>
 
 namespace neo::core {
+
+NEO_PERF_SLOT(array_get_index);
+NEO_PERF_SLOT(array_set_index);
+NEO_PERF_SLOT(array_sparse_migrate);
 
 namespace {
 
@@ -73,6 +78,7 @@ Property* ArrayData::findElementMutable(uint32_t index) {
 
 void ArrayData::migrateToSparse() {
     if (sparse_) return;
+    NEO_PERF_COUNT(array_sparse_migrate);
     sparseMap_.reserve(presentCount_ * 2 + 8);
     for (uint32_t i = 0; i < dense_.size(); ++i) {
         if (!isHole(dense_[i])) sparseMap_.emplace(i, dense_[i]);
@@ -278,6 +284,7 @@ Value* ArrayType::getOwnProperty(IContext* ctx, Value* self, const PropertyKey& 
         }
         uint32_t index = 0;
         if (parseArrayIndex(key.name, index)) {
+            NEO_PERF_COUNT(array_get_index);
             if (const Property* p = d->findElement(index)) {
                 out = *p;
                 exists = true;
@@ -415,6 +422,7 @@ Value* ArrayType::defineProperty(IContext* ctx, Value* self, Value* key,
         }
         uint32_t index = 0;
         if (parseArrayIndex(k, index)) {
+            NEO_PERF_COUNT(array_set_index);
             // scope→data 跨域：元素值必须是 data-owned 副本（ADR-065 §4）。
             Value* storedValue =
                 value != nullptr ? ctx->copyForStorage(value) : nullptr;

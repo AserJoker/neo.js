@@ -2,6 +2,7 @@
 
 #include "regex/RegexVM.h"
 
+#include "infra/PerfProbe.h"
 #include "regex/RegexUnicode.h"
 
 #include <limits>
@@ -9,6 +10,9 @@
 #include <utility>
 
 namespace neo::regex {
+
+NEO_PERF_SLOT(regex_backtrack_steps);
+NEO_PERF_SLOT(regex_backtrack_inranges);
 
 namespace {
 
@@ -152,6 +156,7 @@ bool RegexVM::execute(const std::vector<Instruction>& instructions,
         if (aborted_) return false;
         if (pc >= instructions.size()) return false;
         const Instruction instruction = instructions[pc];
+        NEO_PERF_COUNT(regex_backtrack_steps);
         ++steps_;
         if (stepLimit_ != 0 && steps_ > stepLimit_) {
             aborted_ = true;
@@ -562,6 +567,7 @@ bool RegexVM::classMatches(const CharClassTable& table,
 
 bool RegexVM::inRanges(const std::vector<CharRange>& ranges,
                        std::uint32_t codePoint) {
+    NEO_PERF_COUNT(regex_backtrack_inranges);
     for (const CharRange& range : ranges) {
         if (codePoint >= range.from && codePoint <= range.to) return true;
     }

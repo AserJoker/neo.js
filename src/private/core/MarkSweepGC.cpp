@@ -17,6 +17,7 @@
 #include "core/FatalExit.h"
 #include "core/Scope.h"
 #include "core/Value.h"
+#include "infra/PerfProbe.h"
 
 #include <algorithm>
 #include <cassert>
@@ -28,6 +29,11 @@
 #include <unordered_set>
 
 namespace neo::core {
+
+NEO_PERF_SLOT(gc_collect);
+NEO_PERF_SLOT(gc_snapshot);
+NEO_PERF_SLOT(gc_mark);
+NEO_PERF_SLOT(gc_sweep);
 
 namespace {
 
@@ -270,6 +276,7 @@ void MarkSweepGC::adopt(Value* v) {
 void MarkSweepGC::collect() {
     if (values_.empty()) return;
 
+    NEO_PERF_SCOPE(gc_collect);
     const auto collectStart = std::chrono::steady_clock::now();
     ++stats_.collections;
 
@@ -277,7 +284,10 @@ void MarkSweepGC::collect() {
     stats_.lastScopeCount = 0;
     stats_.lastScopeValues = 0;
     stats_.lastNamedBindings = 0;
-    snapshotScopes(rootScope_, stats_);
+    {
+        NEO_PERF_SCOPE(gc_snapshot);
+        snapshotScopes(rootScope_, stats_);
+    }
     if (stats_.lastScopeCount > stats_.maxScopeCount) {
         stats_.maxScopeCount = stats_.lastScopeCount;
     }
@@ -291,46 +301,52 @@ void MarkSweepGC::collect() {
     // 不存在旧标记被误认为本轮标记的回环问题。
     const uint64_t epoch = ++markEpoch_;
     Marker marker(epoch);
-    // 1. 从根作用域树（global）出发标记可达 Value
-    marker.visitScope(rootScope_);
-    // 2. pinRef > 0 的 Value 是额外根（调度器手工钉住，ADR-044）
-    for (Value* v : values_) {
-        if (v->pinRef() > 0) marker.visit(v);
-    }
-    // 3. 注册的根提供者（VM 操作数栈等）——这些引用不在作用域树上。
-    for (IGCRootProvider* provider : rootProviders_) {
-        if (provider != nullptr) provider->visitRoots(&marker);
+    {
+        NEO_PERF_SCOPE(gc_mark);
+        // 1. 从根作用域树（global）出发标记可达 Value
+        marker.visitScope(rootScope_);
+        // 2. pinRef > 0 的 Value 是额外根（调度器手工钉住，ADR-044）
+        for (Value* v : values_) {
+            if (v->pinRef() > 0) marker.visit(v);
+        }
+        // 3. 注册的根提供者（VM 操作数栈等）——这些引用不在作用域树上。
+        for (IGCRootProvider* provider : rootProviders_) {
+            if (provider != nullptr) provider->visitRoots(&marker);
+        }
     }
 
     // —— 清除阶段 ——
     // 未标记的 Value：析构（data->ref--）+ 检查 data ref 归 0 则 free(data) + free(value)
     // 用 partition 把存活 Value 移到前面，被回收的移到后面，便于一次性 erase
     size_t write = 0;
-    for (size_t read = 0; read < values_.size(); ++read) {
-        Value* v = values_[read];
-        if (v->dead()) {
-            // popScope 已析构并释放 data，这里只回收 Value 本体内存（留待复用）。
-            freeValues_.push_back(v);
-            ++collectedCount_;
-            continue;
-        }
-        if (v->markEpoch() == epoch) {
-            values_[write++] = v;  // 存活，保留
-        } else {
-            // 回收：先记 data 指针，析构 Value（data->ref--），再检查 data ref
-            IData* d = v->data();
-            v->~Value();  // 显式析构（placement new 的对象需显式析构）
-            freeValues_.push_back(v);  // 槽位留待复用，不还给 allocator
-            // data ref 归 0 则释放 data（多 Value 共享 data 时仅最后一次回收才 free）。
-            // 内联 primitive 无 data。
-            if (d != nullptr && d->ref() == 0) {
-                d->~IData();  // 显式析构（data 含 std::string 等需析构的成员，placement new 须显式析构）
-                alloc_->free(d);
+    {
+        NEO_PERF_SCOPE(gc_sweep);
+        for (size_t read = 0; read < values_.size(); ++read) {
+            Value* v = values_[read];
+            if (v->dead()) {
+                // popScope 已析构并释放 data，这里只回收 Value 本体内存（留待复用）。
+                freeValues_.push_back(v);
+                ++collectedCount_;
+                continue;
             }
-            ++collectedCount_;
+            if (v->markEpoch() == epoch) {
+                values_[write++] = v;  // 存活，保留
+            } else {
+                // 回收：先记 data 指针，析构 Value（data->ref--），再检查 data ref
+                IData* d = v->data();
+                v->~Value();  // 显式析构（placement new 的对象需显式析构）
+                freeValues_.push_back(v);  // 槽位留待复用，不还给 allocator
+                // data ref 归 0 则释放 data（多 Value 共享 data 时仅最后一次回收才 free）。
+                // 内联 primitive 无 data。
+                if (d != nullptr && d->ref() == 0) {
+                    d->~IData();  // 显式析构（data 含 std::string 等需析构的成员，placement new 须显式析构）
+                    alloc_->free(d);
+                }
+                ++collectedCount_;
+            }
         }
+        values_.resize(write);
     }
-    values_.resize(write);
     // 回收后抬高阈值留出增长空间，避免「每次分配都触发全量 GC」的 O(n²) 抖动。
     // 必须无条件取 max：存活集可能恰好等于阈值（本轮只回收了个位数），
     // 若仅在 size >= threshold 时抬高，下一轮又立刻触发，退化为逐次全量 GC。

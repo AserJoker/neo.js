@@ -2,6 +2,7 @@
 
 #include "regex/RegexEngine.h"
 
+#include "infra/PerfProbe.h"
 #include "regex/RegexCompiler.h"
 #include "regex/RegexParser.h"
 #include "regex/RegexPikeVM.h"
@@ -14,6 +15,10 @@
 #include <utility>
 
 namespace neo::regex {
+
+NEO_PERF_SLOT(regex_exec);
+NEO_PERF_SLOT(regex_pike_exec);
+NEO_PERF_SLOT(regex_backtrack_exec);
 
 namespace {
 
@@ -119,9 +124,12 @@ CompileResult RegexEngine::compile(std::string_view pattern, Flags flags,
 
 MatchResult RegexEngine::exec(const Program& program, const Subject& subject,
                               ExecOptions options) {
+    NEO_PERF_SCOPE(regex_exec);
+    NEO_PERF_GAUGE(regex_exec, static_cast<uint64_t>(subject.size()));
     // regular 子集走线性 Pike VM，避免灾难性回溯；反向引用/前后瞻仍由
     // 回溯 VM 执行（受 stepLimit 预算保护）。
     if (supportsPikeVM(program)) {
+        NEO_PERF_SCOPE(regex_pike_exec);
         // Pike VM 是 O(输入长度 × 程序规模) 的线性模拟，固定预算会在合法的大
         // 输入上误判为灾难性回溯。这里把预算下限抬到与输入长度成正比，仍由
         // host_.shouldAbort 提供外部取消；stepLimit==0 表示不限，保持原样。
@@ -142,6 +150,7 @@ MatchResult RegexEngine::exec(const Program& program, const Subject& subject,
         RegexPikeVM vm(program, subject, host_);
         return vm.exec(pikeOptions);
     }
+    NEO_PERF_SCOPE(regex_backtrack_exec);
     RegexVM vm(program, subject, host_);
     return vm.exec(options);
 }

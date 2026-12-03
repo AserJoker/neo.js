@@ -2,6 +2,7 @@
 
 #include "regex/RegexPikeVM.h"
 
+#include "infra/PerfProbe.h"
 #include "regex/RegexUnicode.h"
 
 #include <algorithm>
@@ -11,6 +12,9 @@
 #include <utility>
 
 namespace neo::regex {
+
+NEO_PERF_SLOT(regex_pike_steps);
+NEO_PERF_SLOT(regex_pike_inranges);
 
 namespace {
 
@@ -52,6 +56,7 @@ RegexPikeVM::RegexPikeVM(const Program& program, const Subject& subject,
     : program_(program), subject_(subject), host_(host) {}
 
 bool RegexPikeVM::step() {
+    NEO_PERF_COUNT(regex_pike_steps);
     ++steps_;
     if (stepLimit_ != 0 && steps_ > stepLimit_) {
         aborted_ = true;
@@ -452,6 +457,7 @@ bool RegexPikeVM::classMatches(const CharClassTable& table,
 
 bool RegexPikeVM::inRanges(const std::vector<CharRange>& ranges,
                            std::uint32_t codePoint) {
+    NEO_PERF_COUNT(regex_pike_inranges);
     for (const CharRange& range : ranges) {
         if (codePoint >= range.from && codePoint <= range.to) return true;
     }
