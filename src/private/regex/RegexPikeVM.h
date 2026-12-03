@@ -17,7 +17,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <unordered_set>
 #include <vector>
 
 namespace neo::regex {
@@ -39,25 +38,30 @@ private:
         std::vector<std::uint32_t> scratch;
     };
 
-    struct StateKey {
-        std::uint32_t pc = 0;
-        std::vector<std::uint32_t> scratch;
+    // 扁平 visited 表：open addressing + epoch 标记，避免每个状态一次
+    // unordered_set 节点分配与 scratch 向量拷贝。
+    struct VisitedTable {
+        std::vector<std::uint32_t> pcs;
+        std::vector<std::uint32_t> scratches;
+        std::vector<std::uint32_t> stamps;
+        std::uint32_t epoch = 0;
+        std::size_t count = 0;
+        std::size_t capacity = 0;
+        std::size_t scratchSlots = 0;
 
-        bool operator==(const StateKey& other) const {
-            return pc == other.pc && scratch == other.scratch;
-        }
+        void init(std::size_t capacityHint, std::size_t scratchSlotsValue);
+        void reset();
+        // 首次出现返回 true；已访问返回 false。
+        bool mark(std::uint32_t pc, const std::uint32_t* scratch);
+
+    private:
+        void grow();
     };
-
-    struct StateKeyHash {
-        std::size_t operator()(const StateKey& key) const;
-    };
-
-    using Visited = std::unordered_set<StateKey, StateKeyHash>;
 
     // 展开 epsilon 闭包；遇到 Match 时写入 best 并返回 true（调用方据此
     // 截断更低优先级线程）。
-    bool addThread(std::vector<Thread>& list, Visited& visited, Thread thread,
-                   std::size_t pos, Thread& best, bool& matched);
+    bool addThread(std::vector<Thread>& list, VisitedTable& visited,
+                   Thread thread, std::size_t pos, Thread& best, bool& matched);
 
     bool matchChar(std::uint32_t value, std::uint32_t pattern,
                    bool ignoreCase) const;
@@ -76,6 +80,11 @@ private:
     const Program& program_;
     const Subject& subject_;
     RegexHost& host_;
+
+    VisitedTable visited_;
+    VisitedTable nextVisited_;
+    // addThread 的 epsilon 展开栈，跨调用复用（避免每次分配 vector）。
+    std::vector<Thread> stack_;
 
     std::uint64_t steps_ = 0;
     std::uint64_t stepLimit_ = 0;

@@ -6,7 +6,6 @@
 #include "regex/RegexUnicode.h"
 
 #include <algorithm>
-#include <functional>
 #include <limits>
 #include <new>
 #include <utility>
@@ -19,6 +18,15 @@ NEO_PERF_SLOT(regex_pike_inranges);
 namespace {
 
 constexpr std::size_t kUnset = std::numeric_limits<std::size_t>::max();
+
+std::size_t visitedHash(std::uint32_t pc, const std::uint32_t* scratch,
+                        std::size_t scratchSlots) {
+    std::size_t hash = pc;
+    for (std::size_t i = 0; i < scratchSlots; ++i) {
+        hash = (hash ^ scratch[i]) * 0x9E3779B1u;
+    }
+    return hash;
+}
 
 }  // namespace
 
@@ -41,14 +49,99 @@ bool supportsPikeVM(const Program& program) {
     return true;
 }
 
-std::size_t RegexPikeVM::StateKeyHash::operator()(
-    const StateKey& key) const {
-    std::size_t hash = std::hash<std::uint32_t>{}(key.pc);
-    for (const std::uint32_t value : key.scratch) {
-        hash ^= std::hash<std::uint32_t>{}(value) + 0x9E3779B9u +
-                (hash << 6) + (hash >> 2);
+void RegexPikeVM::VisitedTable::init(std::size_t capacityHint,
+                                     std::size_t scratchSlotsValue) {
+    scratchSlots = scratchSlotsValue;
+    capacity = 16;
+    while (capacity < capacityHint) capacity <<= 1;
+    pcs.assign(capacity, 0);
+    stamps.assign(capacity, 0);
+    if (scratchSlots != 0) {
+        scratches.assign(capacity * scratchSlots, 0);
+    } else {
+        scratches.clear();
     }
-    return hash;
+    // epoch 从 1 开始：stamp 初始为 0，保证未 reset 时也不会把空槽误判为占用。
+    epoch = 1;
+    count = 0;
+}
+
+void RegexPikeVM::VisitedTable::reset() {
+    ++epoch;
+    if (epoch == 0) {
+        // epoch 回绕：清空 stamp 后从 1 重新开始。
+        std::fill(stamps.begin(), stamps.end(), 0);
+        epoch = 1;
+    }
+    count = 0;
+}
+
+bool RegexPikeVM::VisitedTable::mark(std::uint32_t pc,
+                                     const std::uint32_t* scratch) {
+    if ((count + 1) * 10 > capacity * 7) grow();
+    const std::size_t mask = capacity - 1;
+    std::size_t slot = visitedHash(pc, scratch, scratchSlots) & mask;
+    for (;;) {
+        if (stamps[slot] != epoch) {
+            stamps[slot] = epoch;
+            pcs[slot] = pc;
+            if (scratchSlots != 0) {
+                std::uint32_t* dst =
+                    scratches.data() + slot * scratchSlots;
+                for (std::size_t i = 0; i < scratchSlots; ++i) {
+                    dst[i] = scratch[i];
+                }
+            }
+            ++count;
+            return true;
+        }
+        if (pcs[slot] == pc) {
+            if (scratchSlots == 0) return false;
+            const std::uint32_t* existing =
+                scratches.data() + slot * scratchSlots;
+            bool same = true;
+            for (std::size_t i = 0; i < scratchSlots; ++i) {
+                if (existing[i] != scratch[i]) {
+                    same = false;
+                    break;
+                }
+            }
+            if (same) return false;
+        }
+        slot = (slot + 1) & mask;
+    }
+}
+
+void RegexPikeVM::VisitedTable::grow() {
+    const std::size_t newCapacity = capacity == 0 ? 16 : capacity * 2;
+    std::vector<std::uint32_t> newPcs(newCapacity, 0);
+    std::vector<std::uint32_t> newStamps(newCapacity, 0);
+    std::vector<std::uint32_t> newScratches;
+    if (scratchSlots != 0) {
+        newScratches.assign(newCapacity * scratchSlots, 0);
+    }
+    const std::size_t mask = newCapacity - 1;
+    for (std::size_t oldSlot = 0; oldSlot < capacity; ++oldSlot) {
+        if (stamps[oldSlot] != epoch) continue;
+        const std::uint32_t* oldScratch =
+            scratchSlots != 0 ? scratches.data() + oldSlot * scratchSlots
+                              : nullptr;
+        std::size_t slot =
+            visitedHash(pcs[oldSlot], oldScratch, scratchSlots) & mask;
+        while (newStamps[slot] == epoch) slot = (slot + 1) & mask;
+        newStamps[slot] = epoch;
+        newPcs[slot] = pcs[oldSlot];
+        if (scratchSlots != 0) {
+            std::uint32_t* dst = newScratches.data() + slot * scratchSlots;
+            for (std::size_t i = 0; i < scratchSlots; ++i) {
+                dst[i] = oldScratch[i];
+            }
+        }
+    }
+    pcs.swap(newPcs);
+    scratches.swap(newScratches);
+    stamps.swap(newStamps);
+    capacity = newCapacity;
 }
 
 RegexPikeVM::RegexPikeVM(const Program& program, const Subject& subject,
@@ -107,27 +200,29 @@ MatchResult RegexPikeVM::exec(ExecOptions options) {
             program_.scratchCount, 0);
 
         std::vector<Thread> clist;
-        // 复用每个输入位置的容器，避免逐位置重建 vector/unordered_set 的堆分配。
-        // nextList/nextVisited 与 clist 通过 swap 轮换，每轮开头 clear 保留容量。
+        // 复用每个输入位置的容器，避免逐位置重建 vector 的堆分配。
+        // nextList 与 clist 通过 swap 轮换，每轮开头 clear 保留容量。
         std::vector<Thread> nextList;
-        Visited visited;
-        Visited nextVisited;
+        const std::size_t visitedCapacityHint =
+            program_.instructions.size() * 2 + 16;
+        visited_.init(visitedCapacityHint, program_.scratchCount);
+        nextVisited_.init(visitedCapacityHint, program_.scratchCount);
         clist.reserve(program_.instructions.size());
         nextList.reserve(program_.instructions.size());
 
         for (std::size_t index = 0; index < count; ++index) {
             const std::size_t pos = unitPos[index];
             nextList.clear();
-            nextVisited.clear();
+            nextVisited_.reset();
 
             // 非 sticky：每个起点以最低优先级加入，保证 leftmost-first。
             if (!matched && (!options.anchored || index == 0)) {
-                visited.clear();
+                visited_.reset();
                 Thread startThread;
                 startThread.pc = 0;
                 startThread.captures = initialCaptures;
                 startThread.scratch = initialScratch;
-                (void)addThread(clist, visited, std::move(startThread), pos,
+                (void)addThread(clist, visited_, std::move(startThread), pos,
                                 best, matched);
             }
 
@@ -215,7 +310,7 @@ MatchResult RegexPikeVM::exec(ExecOptions options) {
                     }
                 }
                 thread.pc += 1;
-                if (addThread(nextList, nextVisited, std::move(thread),
+                if (addThread(nextList, nextVisited_, std::move(thread),
                               nextPos, best, matched)) {
                     // 找到更高优先级的 Match：截断剩余更低优先级线程。
                     break;
@@ -257,23 +352,20 @@ MatchResult RegexPikeVM::exec(ExecOptions options) {
     return result;
 }
 
-bool RegexPikeVM::addThread(std::vector<Thread>& list, Visited& visited,
+bool RegexPikeVM::addThread(std::vector<Thread>& list, VisitedTable& visited,
                             Thread thread, std::size_t pos, Thread& best,
                             bool& matched) {
-    std::vector<Thread> stack;
-    stack.push_back(std::move(thread));
+    stack_.clear();
+    stack_.push_back(std::move(thread));
 
-    while (!stack.empty()) {
+    while (!stack_.empty()) {
         if (aborted_) return false;
-        Thread current = std::move(stack.back());
-        stack.pop_back();
+        Thread current = std::move(stack_.back());
+        stack_.pop_back();
         if (current.pc >= program_.instructions.size()) continue;
         if (!step()) return false;
 
-        StateKey key;
-        key.pc = current.pc;
-        key.scratch = current.scratch;
-        if (!visited.insert(std::move(key)).second) continue;
+        if (!visited.mark(current.pc, current.scratch.data())) continue;
 
         const Instruction instruction = program_.instructions[current.pc];
         switch (instruction.op) {
@@ -286,20 +378,20 @@ bool RegexPikeVM::addThread(std::vector<Thread>& list, Visited& visited,
                 Thread fallback = current;
                 fallback.pc = instruction.b;
                 current.pc = instruction.a;
-                stack.push_back(std::move(fallback));
-                stack.push_back(std::move(current));
+                stack_.push_back(std::move(fallback));
+                stack_.push_back(std::move(current));
                 break;
             }
             case OpCode::Jmp:
                 current.pc = instruction.a;
-                stack.push_back(std::move(current));
+                stack_.push_back(std::move(current));
                 break;
             case OpCode::Save:
                 if (instruction.a < current.captures.size()) {
                     current.captures[instruction.a] = pos;
                 }
                 current.pc += 1;
-                stack.push_back(std::move(current));
+                stack_.push_back(std::move(current));
                 break;
             case OpCode::AssertStart: {
                 const bool ok =
@@ -310,7 +402,7 @@ bool RegexPikeVM::addThread(std::vector<Thread>& list, Visited& visited,
                          static_cast<std::uint32_t>(subject_[pos - 1])));
                 if (ok) {
                     current.pc += 1;
-                    stack.push_back(std::move(current));
+                    stack_.push_back(std::move(current));
                 }
                 break;
             }
@@ -322,7 +414,7 @@ bool RegexPikeVM::addThread(std::vector<Thread>& list, Visited& visited,
                      isLineTerminator(subject_[pos]));
                 if (ok) {
                     current.pc += 1;
-                    stack.push_back(std::move(current));
+                    stack_.push_back(std::move(current));
                 }
                 break;
             }
@@ -332,7 +424,7 @@ bool RegexPikeVM::addThread(std::vector<Thread>& list, Visited& visited,
                 if (isWordBefore(pos, ignoreCase) !=
                     isWordAt(pos, ignoreCase)) {
                     current.pc += 1;
-                    stack.push_back(std::move(current));
+                    stack_.push_back(std::move(current));
                 }
                 break;
             }
@@ -342,7 +434,7 @@ bool RegexPikeVM::addThread(std::vector<Thread>& list, Visited& visited,
                 if (isWordBefore(pos, ignoreCase) ==
                     isWordAt(pos, ignoreCase)) {
                     current.pc += 1;
-                    stack.push_back(std::move(current));
+                    stack_.push_back(std::move(current));
                 }
                 break;
             }
@@ -351,7 +443,7 @@ bool RegexPikeVM::addThread(std::vector<Thread>& list, Visited& visited,
                     current.scratch[instruction.a] = 1;
                 }
                 current.pc += 1;
-                stack.push_back(std::move(current));
+                stack_.push_back(std::move(current));
                 break;
             case OpCode::Progress:
                 if (instruction.a < current.scratch.size() &&
@@ -360,7 +452,7 @@ bool RegexPikeVM::addThread(std::vector<Thread>& list, Visited& visited,
                 } else {
                     current.pc += 1;
                 }
-                stack.push_back(std::move(current));
+                stack_.push_back(std::move(current));
                 break;
             case OpCode::SetCounter:
                 if (instruction.a < current.scratch.size()) {
@@ -372,7 +464,7 @@ bool RegexPikeVM::addThread(std::vector<Thread>& list, Visited& visited,
                         std::min(instruction.b, limit);
                 }
                 current.pc += 1;
-                stack.push_back(std::move(current));
+                stack_.push_back(std::move(current));
                 break;
             case OpCode::IncCounter:
                 if (instruction.a < current.scratch.size()) {
@@ -385,7 +477,7 @@ bool RegexPikeVM::addThread(std::vector<Thread>& list, Visited& visited,
                     }
                 }
                 current.pc += 1;
-                stack.push_back(std::move(current));
+                stack_.push_back(std::move(current));
                 break;
             case OpCode::CounterLt:
                 if (instruction.a < current.scratch.size() &&
@@ -394,7 +486,7 @@ bool RegexPikeVM::addThread(std::vector<Thread>& list, Visited& visited,
                 } else {
                     current.pc += 1;
                 }
-                stack.push_back(std::move(current));
+                stack_.push_back(std::move(current));
                 break;
             case OpCode::Match:
                 best = std::move(current);
@@ -410,7 +502,7 @@ bool RegexPikeVM::addThread(std::vector<Thread>& list, Visited& visited,
                         current.captures[slot + 1] = kUnset;
                 }
                 current.pc += 1;
-                stack.push_back(std::move(current));
+                stack_.push_back(std::move(current));
                 break;
             case OpCode::Backref:
             case OpCode::BackrefList:
@@ -458,10 +550,15 @@ bool RegexPikeVM::classMatches(const CharClassTable& table,
 bool RegexPikeVM::inRanges(const std::vector<CharRange>& ranges,
                            std::uint32_t codePoint) {
     NEO_PERF_COUNT(regex_pike_inranges);
-    for (const CharRange& range : ranges) {
-        if (codePoint >= range.from && codePoint <= range.to) return true;
-    }
-    return false;
+    // ranges 已由 RegexCompiler::normalize 按 from 排序且合并；
+    // 用二分替代线性扫描（属性转义类可达数百个区间）。
+    const auto it = std::upper_bound(
+        ranges.begin(), ranges.end(), codePoint,
+        [](std::uint32_t value, const CharRange& range) {
+            return value < range.from;
+        });
+    if (it == ranges.begin()) return false;
+    return codePoint <= (it - 1)->to;
 }
 
 std::uint32_t RegexPikeVM::asciiUpper(std::uint32_t codePoint) {

@@ -5,6 +5,7 @@
 #include "infra/PerfProbe.h"
 #include "regex/RegexUnicode.h"
 
+#include <algorithm>
 #include <limits>
 #include <new>
 #include <utility>
@@ -568,10 +569,14 @@ bool RegexVM::classMatches(const CharClassTable& table,
 bool RegexVM::inRanges(const std::vector<CharRange>& ranges,
                        std::uint32_t codePoint) {
     NEO_PERF_COUNT(regex_backtrack_inranges);
-    for (const CharRange& range : ranges) {
-        if (codePoint >= range.from && codePoint <= range.to) return true;
-    }
-    return false;
+    // ranges 已由 RegexCompiler::normalize 按 from 排序且合并。
+    const auto it = std::upper_bound(
+        ranges.begin(), ranges.end(), codePoint,
+        [](std::uint32_t value, const CharRange& range) {
+            return value < range.from;
+        });
+    if (it == ranges.begin()) return false;
+    return codePoint <= (it - 1)->to;
 }
 
 std::uint32_t RegexVM::asciiUpper(std::uint32_t codePoint) {
