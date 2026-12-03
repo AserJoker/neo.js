@@ -66,6 +66,9 @@ struct ShadowBinding {
     // LexicalFunction 是否为普通函数声明（非 async/generator）。
     // Annex B 只允许 sloppy 下普通块级函数重复声明。
     bool plainFunction = false;
+    // 是否被内层函数捕获（ResolvePass 写入）。未被捕获的 for-let 绑定
+    // 不需要逐迭代环境，可复用循环作用域。
+    bool captured = false;
 };
 
 struct ShadowScope {

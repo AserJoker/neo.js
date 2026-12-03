@@ -230,6 +230,22 @@ public:
             annotations_.emplace<FunctionCaptures>(entry.first).names =
                 std::move(names);
         }
+        // for-let/const 的逐迭代环境只在绑定可被闭包观察时需要。
+        // 直接 eval 可动态捕获任意绑定，无法静态判定，保守地全部保留。
+        for (const auto& entry : graph_.scopes) {
+            ShadowScope* scope = entry.second;
+            if (scope == nullptr || scope->kind != ShadowScopeKind::For) {
+                continue;
+            }
+            bool needed = anyDirectEval_;
+            for (const auto& binding : scope->bindings) {
+                if (binding.second.captured) {
+                    needed = true;
+                    break;
+                }
+            }
+            annotations_.emplace<ForIterationEnv>(entry.first).needed = needed;
+        }
     }
 
 private:
@@ -355,6 +371,7 @@ private:
         assert(!ownerStack_.empty());
         annotations_.emplace<FunctionInfo>(ownerStack_.back()).hasDirectEval =
             true;
+        anyDirectEval_ = true;
         // eval 可能动态读取任意外层函数的 arguments；静态无法判定，保守地
         // 让所有外层函数都创建 arguments 对象。箭头不创建，标记无副作用。
         for (const NodeId owner : ownerStack_) {
@@ -411,6 +428,7 @@ private:
         const BindingLocation location =
             currentOwner == bindingOwner ? BindingLocation::Local
                                          : BindingLocation::Captured;
+        if (location == BindingLocation::Captured) binding.captured = true;
 
         annotations_.emplace<IdentifierBinding>(identifier.id(), found,
                                                 &binding, location);
@@ -462,6 +480,7 @@ private:
     std::unordered_set<NodeId> nonReference_;
     std::unordered_map<NodeId, std::unordered_set<std::string>> captures_;
     std::vector<NodeId> ownerStack_;
+    bool anyDirectEval_ = false;
 };
 
 }  // namespace

@@ -743,8 +743,28 @@ void Compiler::compileForStatement(
 
     // 循环作用域只承载 let/const 槽位与逐迭代环境；var 循环没有需要
     // 锚定的绑定，不再建空作用域（匿名临时值本就不是 GC 根）。
-    const bool perIteration = lexicalInit != nullptr;
-    if (perIteration) code_->pushScope();
+    std::vector<std::string> iterationNames;
+    if (lexicalInit != nullptr) {
+        for (const NodePtr& declarator : lexicalInit->declarations) {
+            if (!declarator ||
+                declarator->kind() != NodeKind::VariableDeclarator) {
+                continue;
+            }
+            const auto& decl =
+                static_cast<const frontend::VariableDeclarator&>(*declarator);
+            if (decl.id && decl.id->kind() == NodeKind::Identifier) {
+                iterationNames.push_back(
+                    static_cast<const frontend::Identifier&>(*decl.id).name);
+            }
+        }
+    }
+    const bool hasLexical = lexicalInit != nullptr;
+    // 逐迭代环境仅在绑定可被闭包观察时需要（sema 标注）；缺标注时保守保留。
+    const sema::ForIterationEnv* iterationInfo =
+        sema_.annotations.get<sema::ForIterationEnv>(node.id());
+    const bool perIteration =
+        hasLexical && (iterationInfo == nullptr || iterationInfo->needed);
+    if (hasLexical) code_->pushScope();
 
     if (node.init) {
         if (node.init->kind() != NodeKind::VariableDeclaration) {
@@ -806,25 +826,9 @@ void Compiler::compileForStatement(
     {
         // 逐迭代环境：循环作用域持有 let/const 槽；每次迭代复制到子作用域，
         // 闭包捕获的是该迭代的子作用域，迭代结束后写回循环作用域。
-        // var 循环没有需要复制的槽，不建立迭代作用域。
-        std::vector<std::string> names;
-        if (lexicalInit != nullptr) {
-            for (const NodePtr& declarator : lexicalInit->declarations) {
-                if (!declarator ||
-                    declarator->kind() != NodeKind::VariableDeclarator) {
-                    continue;
-                }
-                const auto& decl =
-                    static_cast<const frontend::VariableDeclarator&>(*declarator);
-                if (decl.id && decl.id->kind() == NodeKind::Identifier) {
-                    names.push_back(
-                        static_cast<const frontend::Identifier&>(*decl.id).name);
-                }
-            }
-        }
-
+        // 绑定未被闭包捕获时复用循环作用域，省掉每轮两次 Scope 分配。
         uint32_t loop = code_->here();
-        if (perIteration) code_->iterationEnv(names);
+        if (perIteration) code_->iterationEnv(iterationNames);
         // label 帧指向本次迭代作用域：continue 不会提前弹掉它。
         std::vector<uint32_t> pushes;
         for (const std::string& label : effective) {
@@ -846,7 +850,7 @@ void Compiler::compileForStatement(
         for (auto it = effective.rbegin(); it != effective.rend(); ++it) {
             code_->popLabelIfTop(*it);
         }
-        if (perIteration) code_->commitIterationEnv(names);
+        if (perIteration) code_->commitIterationEnv(iterationNames);
         // update 直接在当前作用域执行：临时值匿名，不进入作用域根。
         if (node.update) {
             compileExpression(*node.update);
@@ -860,16 +864,16 @@ void Compiler::compileForStatement(
         for (auto it = effective.rbegin(); it != effective.rend(); ++it) {
             code_->popLabelIfTop(*it);
         }
-        if (perIteration) {
-            code_->popScope();  // 迭代作用域
-            code_->popScope();  // 循环作用域
+        if (hasLexical) {
+            if (perIteration) code_->popScope();  // 迭代作用域
+            code_->popScope();                    // 循环作用域
         }
         uint32_t done = code_->jmp();
 
         // break 已由 VM 回退到本次迭代作用域，只需弹剩余作用域。
         uint32_t breakTarget = code_->here();
-        if (perIteration) {
-            code_->popScope();
+        if (hasLexical) {
+            if (perIteration) code_->popScope();
             code_->popScope();
         }
         code_->patchU32(done + 2, code_->here());

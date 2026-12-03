@@ -52,6 +52,12 @@ struct FunctionCaptures final : IMeta {
     std::vector<std::string> names;
 };
 
+// for-let/const 是否需要逐迭代环境：仅当循环绑定被内层函数捕获，
+// 或所在程序含直接 eval（动态捕获不可静态判定）时需要。
+struct ForIterationEnv final : IMeta {
+    bool needed = false;
+};
+
 void runResolvePass(frontend::Node& program, ScopeGraph& graph,
                     SemaContext& context, AnnotationStore& annotations);
 
