@@ -22,6 +22,7 @@
 #include "bigint/BigInt.h"
 #include "infra/PerfProbe.h"
 
+#include <array>
 #include <cassert>
 #include <cstdio>
 #include <optional>
@@ -38,6 +39,21 @@ namespace {
 // JS 函数调用会新建 VM 并嵌套进入 execute()；只在最外层计时，
 // 避免嵌套累加把 vm_run 放大成「包含子调用」的 inclusive 时间。
 thread_local int g_vmRunDepth = 0;
+
+// 按 opcode 计数：定位 VM 指令开销集中在哪些指令上。
+struct OpcodeProbe {
+    std::array<::neo::infra::PerfSlot, kOpCodeCount> slots;
+    OpcodeProbe() {
+        for (std::size_t i = 0; i < kOpCodeCount; ++i) {
+            slots[i].name = opCodeName(static_cast<OpCode>(i));
+            ::neo::infra::registerPerfSlot(&slots[i]);
+        }
+    }
+};
+OpcodeProbe& opcodeProbe() {
+    static OpcodeProbe probe;
+    return probe;
+}
 }  // namespace
 #endif
 
@@ -868,6 +884,18 @@ Value* VM::execute() {
             }
         }
     } instructionCountGuard{localInstructions};
+    std::array<uint64_t, kOpCodeCount> opcodeCounts{};
+    struct OpcodeCountGuard {
+        std::array<uint64_t, kOpCodeCount>& counts;
+        ~OpcodeCountGuard() {
+            auto& probe = opcodeProbe();
+            for (std::size_t i = 0; i < kOpCodeCount; ++i) {
+                if (counts[i] != 0) {
+                    ::neo::infra::perfCount(&probe.slots[i], counts[i]);
+                }
+            }
+        }
+    } opcodeCountGuard{opcodeCounts};
 #endif
     const std::vector<uint8_t>& bytes = code_->bytecode;
     if (pc_ > bytes.size()) {
@@ -878,14 +906,20 @@ Value* VM::execute() {
 #endif
 
     const Handler* table = handlers();
+    // 停止标记按批检查：isStopRequested 是虚函数 + acquire 原子读，
+    // 每条指令检查一次会显著抬高分派成本；1024 条指令的延迟对
+    // worker terminate/调试器复用可接受。
+    uint32_t stopCheckCountdown = 1024;
     while (pc_ < bytes.size()) {
         // 上一条指令借用的操作数到此已用完（结果要么在栈上，要么已挂到 data/绑定）。
         releaseBorrowed();
-        // 停止标记：worker terminate / 调试器复用。每条指令后检查一次；
         // 终止是不可捕获的控制信号，不进入 try 展开。
-        if (ctx_->isStopRequested()) {
-            return ctx_->createInterrupt(neo::core::InterruptKind::Terminate,
-                                         pc_, nullptr);
+        if (--stopCheckCountdown == 0) {
+            stopCheckCountdown = 1024;
+            if (ctx_->isStopRequested()) {
+                return ctx_->createInterrupt(
+                    neo::core::InterruptKind::Terminate, pc_, nullptr);
+            }
         }
         if (bytes.size() - pc_ < 2) {
             return badBytecode("truncated opcode");
@@ -893,6 +927,7 @@ Value* VM::execute() {
         uint16_t op = readU16(bytes.data() + pc_);
 #if defined(NEO_PERF_PROBE)
         ++localInstructions;
+        if (op < kOpCodeCount) ++opcodeCounts[op];
 #endif
         if (op >= kOpCodeCount) {
             return badBytecode("unknown opcode");
