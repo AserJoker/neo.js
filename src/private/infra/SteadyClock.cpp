@@ -17,6 +17,12 @@ uint64_t SteadyClock::nowMs() const {
         duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
 }
 
+uint64_t monotonicNowNs() {
+    using namespace std::chrono;
+    return static_cast<uint64_t>(
+        duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count());
+}
+
 IClock* defaultClock() {
     static SteadyClock instance;
     return &instance;

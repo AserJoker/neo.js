@@ -23,6 +23,9 @@ public:
 // 测试可自行实现 IClock 并注入 createContext。
 IClock* defaultClock();
 
+// 单调纳秒时间戳（性能探针专用）。实现仍在 SteadyClock.cpp，保持 chrono 收口。
+uint64_t monotonicNowNs();
+
 }  // namespace neo::infra
 
 #endif  // NEO_INFRA_ICLOCK_H

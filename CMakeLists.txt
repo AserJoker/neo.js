@@ -38,6 +38,8 @@ option(NEO_BUILD_TEST262 "Build Test262 runner (default ON)" ON)
 option(NEO_BUILD_GC_PROBE "Build GC probe tool (P0 instrumentation, default ON)" ON)
 option(NEO_ENABLE_COVERAGE "Enable llvm-cov source-based coverage (ADR-027)" OFF)
 option(NEO_BUILD_FUZZERS "Build libFuzzer targets (Clang only, ADR-062)" OFF)
+option(NEO_ENABLE_PERF_PROBE "Enable performance probes (PerfProbe, default OFF)" OFF)
+option(NEO_PROFILE "Enable profiling flags (-fno-omit-frame-pointer)" OFF)
 
 # clang_rt.fuzzer 在 Windows 上使用 Release 静态 CRT；必须与项目运行时一致。
 if(NEO_BUILD_FUZZERS)
@@ -81,6 +83,10 @@ set(NEO_WARNING_FLAGS
 set(NEO_DEBUG_FLAG "")
 if(CMAKE_BUILD_TYPE STREQUAL "Release")
     set(NEO_DEBUG_FLAG -g)
+endif()
+# perf 采样需要可回溯的调用栈：显式保留帧指针（仅本项目 target）。
+if(NEO_PROFILE)
+    list(APPEND NEO_DEBUG_FLAG -fno-omit-frame-pointer)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -217,6 +223,7 @@ add_library(neojs STATIC
     src/private/infra/QuotaAllocator.cpp
     src/private/infra/Console.cpp
     src/private/infra/SteadyClock.cpp
+    src/private/infra/PerfProbe.cpp
     src/private/infra/CommandParser.cpp
     src/private/infra/NativeFileSystem.cpp
     src/private/worker/Worker.cpp
@@ -245,6 +252,11 @@ target_include_directories(neojs
         ${CMAKE_SOURCE_DIR}/src/private
 )
 target_link_libraries(neojs PUBLIC neo_warnings)
+
+# 性能探针开关：PUBLIC 传播，让链接库的工具/测试也启用同一套宏。
+if(NEO_ENABLE_PERF_PROBE)
+    target_compile_definitions(neojs PUBLIC NEO_PERF_PROBE=1)
+endif()
 
 # 覆盖率插桩（启用时给库 PUBLIC 传播，让链接它的测试也带覆盖率）
 if(NEO_ENABLE_COVERAGE)
