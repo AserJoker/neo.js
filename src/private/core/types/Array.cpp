@@ -379,8 +379,12 @@ Value* ArrayType::setProperty(IContext* ctx, Value* self, Value* key, Value* val
         if (detail::isErrorValue(proto)) return proto;
         bool inherited = false;
         while (proto != nullptr && detail::isObjectKind(proto->type()->kind())) {
-            if (proto->type()->kind() == TypeKind::Proxy) {
-                inherited = true;  // trap 可能提供任意索引，保守回退
+            if (proto->type()->kind() == TypeKind::Proxy ||
+                proto->type()->kind() == TypeKind::TypedArray) {
+                // Proxy 的 trap 可能提供任意索引；TypedArray 对规范数字索引串
+                // 有自定义 [[Set]]（无效索引静默成功、不创建属性），其
+                // getOwnProperty 返回不存在不代表可以跳过它。
+                inherited = true;
                 break;
             }
             Property desc;
@@ -497,9 +501,12 @@ Value* ArrayType::defineProperty(IContext* ctx, Value* self, Value* key,
         uint32_t index = 0;
         if (parseArrayIndex(k, index)) {
             NEO_PERF_COUNT(array_set_index);
+            // 泛型描述符（只含 enumerable/configurable）在新建索引上应得到
+            // value=undefined 的数据属性，而不是空洞（§10.4.2.1）。
+            Value* elementValue = value != nullptr ? value : ctx->createUndefined();
+            if (elementValue == ctx->oomValue()) return elementValue;
             // scope→data 跨域：元素值必须是 data-owned 副本（ADR-065 §4）。
-            Value* storedValue =
-                value != nullptr ? ctx->copyForStorage(value) : nullptr;
+            Value* storedValue = ctx->copyForStorage(elementValue);
             if (storedValue == ctx->oomValue()) return storedValue;
             Property desc{storedValue, writable, enumerable, configurable, nullptr,
                           nullptr};
