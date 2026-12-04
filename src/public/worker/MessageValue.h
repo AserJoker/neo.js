@@ -55,6 +55,11 @@ enum class MessageValueKind : uint8_t {
 };
 
 struct MessageValue {
+    // 默认构造/析构在类外定义：递归容器（vector<MessageValue>）的
+    // noexcept/析构若在类内隐式实例化，libstdc++ 会因类型尚未完整而报错。
+    MessageValue();
+    ~MessageValue();
+
     MessageValueKind kind = MessageValueKind::Undefined;
     // 对象图节点 id（仅对象类节点非 0）。Reference 用 ref 指向目标 id。
     uint32_t id = 0;
@@ -86,55 +91,68 @@ struct MessageValue {
     // SharedArrayBuffer 的共享块；消息在队列中期间持有引用，还原后交给包装对象。
     std::shared_ptr<core::SharedBufferBlock> shared;
 
-    static MessageValue undefined() { return MessageValue{}; }
-    static MessageValue null() {
-        MessageValue v;
-        v.kind = MessageValueKind::Null;
-        return v;
-    }
-    static MessageValue booleanValue(bool b) {
-        MessageValue v;
-        v.kind = MessageValueKind::Boolean;
-        v.boolean = b;
-        return v;
-    }
-    static MessageValue numberValue(double n) {
-        MessageValue v;
-        v.kind = MessageValueKind::Number;
-        v.number = n;
-        return v;
-    }
-    static MessageValue stringValue(std::string s) {
-        MessageValue v;
-        v.kind = MessageValueKind::String;
-        v.string = std::move(s);
-        return v;
-    }
-    static MessageValue arrayValue(std::vector<MessageValue> elems) {
-        MessageValue v;
-        v.kind = MessageValueKind::Array;
-        v.array = std::move(elems);
-        return v;
-    }
+    // 定义放在类外：类内定义会在 MessageValue 尚不完整时实例化
+    // std::vector<MessageValue> 的析构，libstdc++ 下报 incomplete type。
+    static MessageValue undefined();
+    static MessageValue null();
+    static MessageValue booleanValue(bool b);
+    static MessageValue numberValue(double n);
+    static MessageValue stringValue(std::string s);
+    static MessageValue arrayValue(std::vector<MessageValue> elems);
     static MessageValue objectValue(
-        std::vector<std::pair<std::string, MessageValue>> props) {
-        MessageValue v;
-        v.kind = MessageValueKind::Object;
-        v.object = std::move(props);
-        return v;
-    }
-    static MessageValue hole() {
-        MessageValue v;
-        v.kind = MessageValueKind::Hole;
-        return v;
-    }
-    static MessageValue reference(uint32_t id) {
-        MessageValue v;
-        v.kind = MessageValueKind::Reference;
-        v.ref = id;
-        return v;
-    }
+        std::vector<std::pair<std::string, MessageValue>> props);
+    static MessageValue hole();
+    static MessageValue reference(uint32_t id);
 };
+
+inline MessageValue MessageValue::undefined() { return MessageValue{}; }
+inline MessageValue MessageValue::null() {
+    MessageValue v;
+    v.kind = MessageValueKind::Null;
+    return v;
+}
+inline MessageValue MessageValue::booleanValue(bool b) {
+    MessageValue v;
+    v.kind = MessageValueKind::Boolean;
+    v.boolean = b;
+    return v;
+}
+inline MessageValue MessageValue::numberValue(double n) {
+    MessageValue v;
+    v.kind = MessageValueKind::Number;
+    v.number = n;
+    return v;
+}
+inline MessageValue MessageValue::stringValue(std::string s) {
+    MessageValue v;
+    v.kind = MessageValueKind::String;
+    v.string = std::move(s);
+    return v;
+}
+inline MessageValue MessageValue::arrayValue(std::vector<MessageValue> elems) {
+    MessageValue v;
+    v.kind = MessageValueKind::Array;
+    v.array = std::move(elems);
+    return v;
+}
+inline MessageValue MessageValue::objectValue(
+    std::vector<std::pair<std::string, MessageValue>> props) {
+    MessageValue v;
+    v.kind = MessageValueKind::Object;
+    v.object = std::move(props);
+    return v;
+}
+inline MessageValue MessageValue::hole() {
+    MessageValue v;
+    v.kind = MessageValueKind::Hole;
+    return v;
+}
+inline MessageValue MessageValue::reference(uint32_t id) {
+    MessageValue v;
+    v.kind = MessageValueKind::Reference;
+    v.ref = id;
+    return v;
+}
 
 }  // namespace neo::worker
 

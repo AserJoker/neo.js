@@ -37,6 +37,9 @@
 
 namespace neo::worker {
 
+MessageValue::MessageValue() = default;
+MessageValue::~MessageValue() = default;
+
 namespace {
 
 using core::ArrayData;
