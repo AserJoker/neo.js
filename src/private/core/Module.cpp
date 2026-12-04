@@ -246,11 +246,16 @@ ModuleInfo Context::getModule(std::string_view id) {
     return info;
 }
 
-void Context::setModuleLoader(std::string_view id, ModuleLoader loader) {
+void Context::setModuleExecutor(std::string_view id, ModuleExecutor executor) {
     ModuleInfo info = getModule(id);
     if (info.scope == nullptr) return;
     auto it = modules_.find(std::string(id));
-    if (it != modules_.end()) it->second->loader = loader;
+    if (it != modules_.end()) it->second->executor = executor;
+}
+
+void Context::setModuleLoader(ModuleLoader loader, void* userData) {
+    moduleLoader_ = loader;
+    moduleLoaderData_ = userData;
 }
 
 Module* Context::findModule(std::string_view id) {
@@ -336,7 +341,10 @@ Value* Context::declareModule(Module* mod) {
 
     // 3. 递归声明依赖（import 与 re-export 的源模块）。
     for (const ModuleImportBinding& imp : mod->compilation.imports) {
-        Module* dep = findModule(resolveSpecifier(moduleStack_, imp.specifier));
+        std::string depId = resolveSpecifier(moduleStack_, imp.specifier);
+        Value* loadErr = ensureModuleLoaded(depId);
+        if (loadErr != nullptr) return fail(loadErr);
+        Module* dep = findModule(depId);
         if (dep == nullptr) return fail(oomValue_);
         Value* depRes = declareModule(dep);
         if (depRes != nullptr && detail::isErrorValue(depRes)) {
@@ -345,7 +353,10 @@ Value* Context::declareModule(Module* mod) {
     }
     for (const ModuleExportBinding& exp : mod->compilation.exports) {
         if (exp.specifier.empty()) continue;
-        Module* dep = findModule(resolveSpecifier(moduleStack_, exp.specifier));
+        std::string depId = resolveSpecifier(moduleStack_, exp.specifier);
+        Value* loadErr = ensureModuleLoaded(depId);
+        if (loadErr != nullptr) return fail(loadErr);
+        Module* dep = findModule(depId);
         if (dep == nullptr) return fail(oomValue_);
         Value* depRes = declareModule(dep);
         if (depRes != nullptr && detail::isErrorValue(depRes)) {
@@ -388,12 +399,16 @@ Value* Context::instantiateModule(Module* mod) {
     // 1. import：依赖已在 declare 阶段建好本地导出槽位，这里建立共享别名。
     for (const ModuleImportBinding& imp : mod->compilation.imports) {
         std::string depId = resolveSpecifier(moduleStack_, imp.specifier);
+        Value* loadErr = ensureModuleLoaded(depId);
+        if (loadErr != nullptr) return fail(loadErr);
         Module* dep = findModule(depId);
         if (dep == nullptr) return fail(oomValue_);
         Value* depRes = instantiateModule(dep);
         if (depRes != nullptr && detail::isErrorValue(depRes)) {
             return fail(depRes);
         }
+        // 副作用导入没有本地绑定，只实例化依赖。
+        if (imp.localName.empty()) continue;
         Value* bindRes =
             imp.namespaceImport
                 ? bindImportSlot(imp.localName, dep->exports)
@@ -416,6 +431,8 @@ Value* Context::instantiateModule(Module* mod) {
     for (const ModuleExportBinding& exp : mod->compilation.exports) {
         if (exp.exportAll) {
             std::string depId = resolveSpecifier(moduleStack_, exp.specifier);
+            Value* loadErr = ensureModuleLoaded(depId);
+            if (loadErr != nullptr) return fail(loadErr);
             Module* dep = findModule(depId);
             if (dep == nullptr) return fail(oomValue_);
             Value* depRes = instantiateModule(dep);
@@ -436,6 +453,18 @@ Value* Context::instantiateModule(Module* mod) {
                 if (name == "default") continue;
                 Value* slot = findExportSlot(dep->exports, name);
                 if (slot == nullptr) continue;
+                auto* nsData =
+                    static_cast<ModuleNamespaceData*>(mod->exports->data());
+                if (nsData->ambiguous.count(name) != 0) continue;
+                Value* existing = findExportSlot(mod->exports, name);
+                if (existing != nullptr) {
+                    // 两个 export * 提供同名但不同绑定 → ambiguous（§16.2.1.6.3）。
+                    if (existing != slot) {
+                        static_cast<ModuleNamespaceType*>(mod->exports->type())
+                            ->markAmbiguous(mod->exports, name);
+                    }
+                    continue;
+                }
                 Value* exportRes = exportSlot(mod->exports, name, slot);
                 if (detail::isErrorValue(exportRes)) return fail(exportRes);
             }
@@ -444,6 +473,8 @@ Value* Context::instantiateModule(Module* mod) {
 
         if (exp.specifier.empty()) continue;
         std::string depId = resolveSpecifier(moduleStack_, exp.specifier);
+        Value* loadErr = ensureModuleLoaded(depId);
+        if (loadErr != nullptr) return fail(loadErr);
         Module* dep = findModule(depId);
         if (dep == nullptr) return fail(oomValue_);
         Value* depRes = instantiateModule(dep);
@@ -454,7 +485,15 @@ Value* Context::instantiateModule(Module* mod) {
         Value* slot = exp.importName.empty()
                           ? dep->exports
                           : getExportSlot(dep->exports, exp.importName);
-        if (detail::isErrorValue(slot)) return fail(slot);
+        if (detail::isErrorValue(slot)) {
+            // 依赖仍在实例化中且导出名无法解析 → 循环 re-export（§16.2.1.6.3）。
+            if (dep->instantiating) {
+                return fail(detail::errorOf(
+                    this, ErrorKind::SyntaxError,
+                    "circular import binding '" + exp.importName + "'"));
+            }
+            return fail(slot);
+        }
         Value* exportRes =
             exportSlot(mod->exports, exp.exportName, slot);
         if (detail::isErrorValue(exportRes)) return fail(exportRes);
@@ -653,6 +692,12 @@ void Context::gatherAvailableAncestors(Module* mod,
 
 void Context::asyncModuleExecutionFulfilled(Module* mod) {
     if (mod->status == ModuleStatus::Evaluated) return;
+    // 环根已失败：成员完成也须以环根错误拒绝（§16.2.1.6.1.10）。
+    if (mod->cycleRoot != nullptr && mod->cycleRoot != mod &&
+        mod->cycleRoot->evaluationError != nullptr) {
+        asyncModuleExecutionRejected(mod, mod->cycleRoot->evaluationError);
+        return;
+    }
     mod->asyncEvaluationOrder = kModuleAsyncOrderDone;
     mod->status = ModuleStatus::Evaluated;
     if (mod->cycleRoot == mod) resolveTopLevelCapability(mod);
@@ -734,10 +779,20 @@ Value* Context::innerModuleEvaluation(Module* mod, std::vector<Module*>& stack,
         if (err != nullptr && detail::isErrorValue(err)) return err;
         if (dep->compilation.code == nullptr) return nullptr;
 
+        // 仍在 DFS 栈上（尚未分配 cycleRoot）的模块，即使已进入
+        // EVALUATING-ASYNC，也属于当前 SCC，须继承其祖先索引；否则 SCC
+        // 会在异步成员处被过早切分（§16.2.1.6.1.7 step 11.iv）。
         if (dep->status == ModuleStatus::Evaluating) {
             mod->dfsAncestorIndex =
                 std::min(mod->dfsAncestorIndex, dep->dfsAncestorIndex);
             return nullptr;
+        }
+        // 仍在 DFS 栈上（尚未分配 cycleRoot）的异步模块属于当前 SCC：继承
+        // 祖先索引，同时仍作为异步依赖登记，待其完成后才继续（§16.2.1.6.1.7）。
+        if (dep->status == ModuleStatus::EvaluatingAsync &&
+            dep->cycleRoot == nullptr) {
+            mod->dfsAncestorIndex =
+                std::min(mod->dfsAncestorIndex, dep->dfsAncestorIndex);
         }
         Module* root = dep->cycleRoot != nullptr ? dep->cycleRoot : dep;
         if (root->evaluationError != nullptr) return root->evaluationError;
@@ -820,11 +875,24 @@ Value* Context::evaluateModule(Module* mod) {
     return promise;
 }
 
+Value* Context::ensureModuleLoaded(std::string_view id) {
+    ModuleInfo info = getModule(id);
+    if (info.scope == nullptr) return oomValue_;
+    Module* mod = modules_.find(std::string(id))->second.get();
+    // 宿主加载钩子（ADR-069）：尚未登记 compilation/executor 的模块按 id 加载
+    // 或注入（自定义标准库）。钩子成功时须自行登记，失败返回错误值。
+    if (mod->compilation.code == nullptr && !mod->loaded && !mod->loading &&
+        mod->executor == nullptr && moduleLoader_ != nullptr) {
+        return moduleLoader_(this, id, moduleLoaderData_);
+    }
+    return nullptr;
+}
+
 Value* Context::importModule(std::string_view specifier) {
     // 相对说明符以「当前正在加载的模块」的目录为基准解析。
     std::string id = resolveSpecifier(moduleStack_, specifier);
-    ModuleInfo info = getModule(id);
-    if (info.scope == nullptr) return oomValue_;
+    Value* loadErr = ensureModuleLoaded(id);
+    if (loadErr != nullptr) return loadErr;
 
     Module* mod = modules_.find(id)->second.get();
 
@@ -841,8 +909,8 @@ Value* Context::importModule(std::string_view specifier) {
         return mod->exports;
     }
 
-    // 已加载 / 正在加载（循环依赖）/ 无 loader：直接返回当前导出对象。
-    if (mod->loaded || mod->loading || mod->loader == nullptr) {
+    // 已加载 / 正在加载（循环依赖）/ 无 executor：直接返回当前导出对象。
+    if (mod->loaded || mod->loading || mod->executor == nullptr) {
         return mod->exports;
     }
 
@@ -852,7 +920,7 @@ Value* Context::importModule(std::string_view specifier) {
     root_ = mod->scope;
     current_ = mod->scope;
     moduleStack_.push_back(mod);
-    Value* result = mod->loader(this, mod->exports);
+    Value* result = mod->executor(this, mod->exports);
     moduleStack_.pop_back();
     root_ = savedRoot;
     current_ = savedCurrent;
@@ -868,6 +936,8 @@ Value* Context::importModuleDynamic(Value* specifier,
                                     std::string_view referrer) {
     Value* promise = createPromise();
     if (promise == oomValue_) return promise;
+    // 匿名 Promise 不登记作用域；后续 ToString/模块求值可能触发 GC，须钉住。
+    PinGuard pinPromise(promise);
 
     // §13.3.10.1：specifier 先 ToString；失败则 reject。
     Value* str = toString(specifier);
@@ -987,12 +1057,21 @@ Value* Context::exportSlot(Value* exports, std::string_view exportName,
         return detail::referenceError(
             this, "export '" + std::string(exportName) + "' has no binding");
     }
-    // ModuleNamespaceType::defineProperty 直接存槽位 Value*，不 clone。
-    return defineProperty(exports, exportName, slot, false, true, false);
+    // ModuleNamespaceType::defineExport 直接存槽位 Value*，不 clone。
+    auto* nsType = static_cast<ModuleNamespaceType*>(exports->type());
+    return nsType->defineExport(this, exports, exportName, slot);
 }
 
 Value* Context::getExportSlot(Value* exports, std::string_view exportName) {
     if (detail::isErrorValue(exports)) return exports;
+    if (exports->type()->kind() == TypeKind::ModuleNamespace) {
+        auto* d = static_cast<ModuleNamespaceData*>(exports->data());
+        if (d->ambiguous.count(std::string(exportName)) != 0) {
+            return detail::errorOf(this, ErrorKind::SyntaxError,
+                                   "ambiguous export '" +
+                                       std::string(exportName) + "'");
+        }
+    }
     Value* slot = findExportSlot(exports, exportName);
     if (slot == nullptr) {
         return detail::referenceError(
@@ -1043,6 +1122,12 @@ Value* Context::bindImport(std::string_view localName, Value* namespaceObj,
     if (detail::isErrorValue(namespaceObj)) return namespaceObj;
     if (namespaceObj->type()->kind() != TypeKind::ModuleNamespace) {
         return detail::typeError(this, "import target is not a module namespace");
+    }
+    auto* nsData = static_cast<ModuleNamespaceData*>(namespaceObj->data());
+    if (nsData->ambiguous.count(std::string(exportName)) != 0) {
+        return detail::errorOf(this, ErrorKind::SyntaxError,
+                               "ambiguous export '" + std::string(exportName) +
+                                   "'");
     }
     Value* slot = findExportSlot(namespaceObj, exportName);
     if (slot == nullptr) {

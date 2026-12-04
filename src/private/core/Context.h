@@ -226,8 +226,13 @@ class Context : public IContext, public IImmediateFactory {
     // ES Module 表（id=绝对路径 → Module）。Module 借用 global 树下的 root scope
     // 与导出对象，不拥有它们；unique_ptr 只管理 Module 结构本身。
     std::unordered_map<std::string, std::unique_ptr<Module>> modules_;
-    // 正在加载的模块栈（相对 import 的基准）。loader 执行期间压栈，退出时弹栈。
+    // 正在加载的模块栈（相对 import 的基准）。executor 执行期间压栈，退出时弹栈。
     std::vector<Module*> moduleStack_;
+    // 宿主模块加载钩子（ADR-069）：未知模块按 id 加载/注入。
+    ModuleLoader moduleLoader_ = nullptr;
+    void* moduleLoaderData_ = nullptr;
+    // 当前执行脚本/模块 id；嵌套 VM（eval）退出时恢复。
+    std::string currentScriptId_;
     // [[AsyncEvaluationOrder]] 全局单调计数（ADR-064）。
     uint64_t moduleAsyncEvaluationCount_ = 0;
     // 待上报的未处理拒绝（ADR-043 M4）：promise → 是否仍待上报。
@@ -657,10 +662,19 @@ public:
     // 异步求值回调按 id 反查模块后调用，故对外可见。
     void asyncModuleExecutionFulfilled(Module* mod);
     void asyncModuleExecutionRejected(Module* mod, Value* error);
+    // 当前正在执行的脚本/模块 id（VM::run 维护）。eval 的动态 import 以
+    // 调用方脚本为 referrer 解析相对说明符（§13.3.10.1）。
+    std::string_view currentScriptId() const override { return currentScriptId_; }
+    void setCurrentScriptId(std::string_view id) override { currentScriptId_ = id; }
+
     ModuleInfo getModule(std::string_view id) override;
-    void setModuleLoader(std::string_view id, ModuleLoader loader) override;
+    void setModuleExecutor(std::string_view id,
+                           ModuleExecutor executor) override;
+    void setModuleLoader(ModuleLoader loader, void* userData) override;
     bool setModuleCompilation(std::string_view id,
                               ModuleCompilation compilation) override;
+    // 确保模块已由宿主加载/注入；成功返回 nullptr，失败返回错误值。
+    Value* ensureModuleLoaded(std::string_view id);
     Value* importModule(std::string_view id) override;
     Value* importModuleDynamic(Value* specifier,
                                std::string_view referrer) override;

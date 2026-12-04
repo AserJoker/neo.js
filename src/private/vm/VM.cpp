@@ -901,6 +901,16 @@ Value* VM::finishResult(Value* result) {
 }
 
 Value* VM::run(uint32_t entryPc) {
+    // 当前脚本/模块 id：eval 的动态 import 需以调用方脚本为 referrer。
+    // 嵌套 VM（eval）退出时恢复外层 id。
+    const std::string savedScriptId(ctx_->currentScriptId());
+    struct ScriptIdGuard {
+        neo::core::IContext* ctx;
+        const std::string& saved;
+        ~ScriptIdGuard() { ctx->setCurrentScriptId(saved); }
+    } scriptIdGuard{ctx_, savedScriptId};
+    ctx_->setCurrentScriptId(code_->moduleId);
+
     // 脚本默认 sloppy：为本次执行建立临时作用域，只有源码含 "use strict"
     // 时才标注 strict。作用域只承载执行模式，声明仍落 GlobalScope/global object。
     Scope* scriptScope = nullptr;

@@ -112,7 +112,11 @@ Value* Context::evalSource(Value* source, Scope* callerScope, bool direct) {
     }
 
     compiler::CompilerOptions options;
-    options.filename = "<eval>";
+    // eval 的 referrer 是调用方脚本/模块：动态 import 的相对说明符据此解析。
+    // 无外层脚本时退回 "<eval>"。
+    const std::string_view callerId = currentScriptId();
+    options.filename = callerId.empty() ? std::string("<eval>")
+                                        : std::string(callerId);
     options.eval = true;
     options.evalStrict = strict;
 

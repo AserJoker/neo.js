@@ -37,9 +37,9 @@ struct Module {
     Scope* scope = nullptr;      // 模块 root scope（借用，挂在 global 下）
     Value* exports = nullptr;    // 导出对象（借用，原型为 null）
     Value* importMeta = nullptr; // import.meta 对象（借用，首次访问时创建）
-    ModuleLoader loader = nullptr;  // 原生 loader（可为空）
-    ModuleCompilation compilation;  // 编译产物（可为空：仅占位/原生 loader）
-    bool loaded = false;         // loader/编译产物是否已成功执行
+    ModuleExecutor executor = nullptr;  // 原生执行器（可为空）
+    ModuleCompilation compilation;  // 编译产物（可为空：仅占位/原生 executor）
+    bool loaded = false;         // executor/编译产物是否已成功执行
     bool loading = false;        // 原生 loader 循环依赖保护：正在执行中
     bool declared = false;       // 符号定义区是否已执行（槽位已建）
     bool declaring = false;      // 循环依赖保护：正在声明

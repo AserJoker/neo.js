@@ -1805,6 +1805,14 @@ void Compiler::compileImportDeclaration(
     const std::string& specifier =
         static_cast<const frontend::StringLiteral&>(*node.source).value;
 
+    // 副作用导入（import "x" / import {} from "x"）：无本地绑定，但仍须
+    // 记录依赖，以便 link/求值阶段加载并执行该模块。
+    if (node.specifiers.empty()) {
+        imports_.push_back(
+            neo::core::ModuleImportBinding{"", specifier, "", false});
+        return;
+    }
+
     for (const NodePtr& specifierNode : node.specifiers) {
         if (!specifierNode) continue;
         std::string localName;

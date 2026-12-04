@@ -29,11 +29,18 @@ class IContext;
 class Scope;
 class Value;
 
-// ModuleLoader: 执行模块代码。exports 是模块的导出对象（原型为 null）。
-// loader 在模块 root scope 下执行（current/root 均指向该 scope）。
+// ModuleLoader: 宿主按已解析 id 加载模块（解析、读取/合成源码、编译并登记）。
+// 成功时须通过 setModuleCompilation / setModuleExecutor 完成登记并返回 nullptr；
+// 无法解析、读取或编译失败时返回 Exception/Fatal，importModule 原样透传。
+// 该钩子同时是宿主注入自定义模块（虚拟标准库）的唯一入口（ADR-069）。
+using ModuleLoader = Value* (*)(IContext* ctx, std::string_view id,
+                                void* userData);
+
+// ModuleExecutor: 执行已登记模块的原生代码。exports 是模块的导出对象（原型为 null）。
+// executor 在模块 root scope 下执行（current/root 均指向该 scope）。
 // 成功返回非错误值（通常 undefined）；返回 Exception/Fatal 表示加载失败，
 // importModule 原样透传该错误值。
-using ModuleLoader = Value* (*)(IContext* ctx, Value* exports);
+using ModuleExecutor = Value* (*)(IContext* ctx, Value* exports);
 
 // 模块视图：root scope + 导出对象。二者均由 Context 持有，调用方只借用。
 struct ModuleInfo {

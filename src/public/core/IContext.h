@@ -1256,6 +1256,11 @@ public:
                                         std::string_view bindName = {}) = 0;
 
     // —— ES Module 基础设施 ——
+    // currentScriptId: 当前正在执行的脚本/模块 id（VM 维护，嵌套 VM 退出时恢复）。
+    // eval 的动态 import 以调用方脚本为 referrer 解析相对说明符。
+    virtual std::string_view currentScriptId() const = 0;
+    virtual void setCurrentScriptId(std::string_view id) = 0;
+
     // 模块以绝对路径为唯一 id。Context 持有 id → Module 映射；每个 Module 借用
     // 一棵以 global 为父的 root scope，并持有一个原型为 null 的导出对象。
     // import 的本质是「惰性加载 + 取 Module + 取导出对象」。
@@ -1266,9 +1271,16 @@ public:
     // OOM 时返回 {nullptr, nullptr}。
     virtual ModuleInfo getModule(std::string_view id) = 0;
 
-    // setModuleLoader: 为模块登记加载器（模块不存在则先创建）。
-    // loader 在模块 root scope 下执行；已加载的模块不会被重新执行。
-    virtual void setModuleLoader(std::string_view id, ModuleLoader loader) = 0;
+    // setModuleExecutor: 为模块登记原生执行器（模块不存在则先创建）。
+    // executor 在模块 root scope 下执行；已加载的模块不会被重新执行。
+    virtual void setModuleExecutor(std::string_view id,
+                                   ModuleExecutor executor) = 0;
+
+    // setModuleLoader: 登记宿主模块加载钩子。importModule 遇到尚未登记
+    // compilation/executor 的模块时调用，宿主按 id 读取或合成源码、编译并
+    // 通过 setModuleCompilation/setModuleExecutor 登记。该钩子同时是宿主注入
+    // 自定义模块（虚拟标准库）的唯一入口（ADR-069）。
+    virtual void setModuleLoader(ModuleLoader loader, void* userData) = 0;
 
     // setModuleCompilation: 绑定模块的编译产物与静态链接元数据（模块不存在则
     // 先创建）。importModule 首次加载时依次执行：
@@ -1279,11 +1291,12 @@ public:
     virtual bool setModuleCompilation(std::string_view id,
                                       ModuleCompilation compilation) = 0;
 
-    // importModule: 取模块；若尚未加载且已登记 loader，则在模块 root scope 下
-    // 执行 loader 并标记已加载。循环依赖时直接返回当前（部分）导出对象。
+    // importModule: 取模块；若尚未加载且已登记 executor，则在模块 root scope 下
+    // 执行 executor 并标记已加载；若两者都未登记则调用宿主 ModuleLoader 钩子
+    // 按 id 加载。循环依赖时直接返回当前（部分）导出对象。
     // specifier 可为绝对路径，或以 ./ ../ 开头的相对路径——后者以当前正在
     // 加载的模块目录为基准解析（模块记录自己的 dirname）。
-    // 返回导出对象；loader 失败时原样返回其 Exception/Fatal。
+    // 返回导出对象；加载失败时原样返回其 Exception/Fatal。
     virtual Value* importModule(std::string_view specifier) = 0;
 
     // importModuleDynamic: 动态 import()。specifier 经 ToString 后解析（相对路径

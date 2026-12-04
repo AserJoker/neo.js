@@ -2706,11 +2706,11 @@ Value* Context::createModuleNamespace(std::string_view bindName) {
                               bindName);
     if (ns == oomValue_) return ns;
     PinGuard pinNs(ns);
-    // @@toStringTag = "Module"（不可写/不可枚举/可配置）
+    // @@toStringTag = "Module"（不可写/不可枚举/不可配置，§26.3.1）
     Value* tag = createString("Module");
     if (tag == oomValue_) return tag;
-    Value* r = defineProperty(ns, getWellKnownSymbol(WellKnownSymbol::ToStringTag),
-                              tag, false, false, true);
+    auto* nsType = static_cast<ModuleNamespaceType*>(ns->type());
+    Value* r = nsType->defineTag(this, ns, tag);
     return r->type()->kind() == TypeKind::Exception ? r : ns;
 }
 
