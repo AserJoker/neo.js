@@ -29,7 +29,11 @@
 #include <vector>
 
 #ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <process.h>
+#include <windows.h>
 #else
 #include <sys/wait.h>
 #endif
@@ -37,6 +41,17 @@
 namespace fs = std::filesystem;
 
 namespace {
+
+#ifdef _WIN32
+// 子进程发生断言失败/访问违例时，Windows 默认弹 WER 或 CRT 对话框并阻塞，
+// 父进程只能等到超时。测试跑批必须把崩溃转为立即终止。
+void suppressCrashDialogs() {
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX |
+                 SEM_NOOPENFILEERRORBOX);
+    _set_error_mode(_OUT_TO_STDERR);
+    _set_abort_behavior(0, _WRITE_ABORT_MSG);
+}
+#endif
 
 struct Options {
     std::string test262Root;
@@ -522,6 +537,9 @@ void reportResults(const Options& options,
 }  // namespace
 
 int main(int argc, char** argv) {
+#ifdef _WIN32
+    suppressCrashDialogs();
+#endif
     Options options;
     if (!parseArgs(argc, argv, options)) {
         usage();
