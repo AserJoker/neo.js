@@ -1250,7 +1250,10 @@ void Context::addInstanceField(Value* classCtor, Value* key, Value* initializer)
     }
     InstanceElement e;
     e.kind = InstanceElement::Kind::PublicField;
-    e.key = key;
+    // 计算键来自 class 求值期的临时绑定，class 作用域弹出后即失效；
+    // 实例字段在构造期才使用键，须存 data-owned 副本（ADR-065 §4）。
+    e.key = copyForStorage(key);
+    if (e.key == nullptr) return;
     e.initializer = initializer;
     cd->instanceElements.push_back(e);
 }
