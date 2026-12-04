@@ -82,12 +82,24 @@ public:
     static constexpr uint32_t kDeadBit = 0x80000000u;
     static constexpr uint32_t kGcOwnedBit = 0x40000000u;
     static constexpr uint32_t kInlineBit = 0x20000000u;
-    static constexpr uint32_t kFlagMask = kDeadBit | kGcOwnedBit | kInlineBit;
+    // immediate（L3，ADR-068）：叶子值不进 GC 跟踪表，只由 VM 栈引用保活。
+    static constexpr uint32_t kImmediateBit = 0x10000000u;
+    static constexpr uint32_t kFlagMask =
+        kDeadBit | kGcOwnedBit | kInlineBit | kImmediateBit;
     bool dead() const { return (scopeRef_ & kDeadBit) != 0; }
     void markDead() { scopeRef_ |= kDeadBit; }
     // 所有权：true = 已登记进 GC（GC 负责回收）；false = C++ 拥有。
     bool gcOwned() const { return (scopeRef_ & kGcOwnedBit) != 0; }
     void markGcOwned() { scopeRef_ |= kGcOwnedBit; }
+    // immediate：不进 values_、不参与标记；由 VM 栈 pinRef 保活，
+    // 归零时经 owner（Context/IImmediateFactory）即时回收（ADR-068）。
+    bool immediate() const { return (scopeRef_ & kImmediateBit) != 0; }
+    void markImmediate() { scopeRef_ |= kImmediateBit; }
+    // immediate 专用：复用 markEpoch_ 存 owner 指针（immediate 永不被标记）。
+    void setImmediateOwner(void* owner) {
+        markEpoch_ = reinterpret_cast<uint64_t>(owner);
+    }
+    void* immediateOwner() const { return reinterpret_cast<void*>(markEpoch_); }
     uint32_t scopeRef() const { return scopeRef_ & ~kFlagMask; }
     void scopeRefInc() {
         if (!dead()) {

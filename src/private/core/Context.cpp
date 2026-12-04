@@ -359,6 +359,7 @@ Context::Context(infra::IAllocator* alloc, infra::Console* console,
     // GC 压力测试：bootstrap 之后频繁触发 collect，暴露 native 侧跨分配
     // 窗口未 pin 的值（bootstrap 期不启用，否则会回收尚未登记的内建）。
     {
+#ifdef _WIN32
         char* stress = nullptr;
         size_t stressLen = 0;
         if (_dupenv_s(&stress, &stressLen, "NEO_GC_STRESS") == 0 &&
@@ -366,6 +367,11 @@ Context::Context(infra::IAllocator* alloc, infra::Console* console,
             gc_->setCountThreshold(256);
         }
         std::free(stress);
+#else
+        if (std::getenv("NEO_GC_STRESS") != nullptr) {
+            gc_->setCountThreshold(256);
+        }
+#endif
     }
 #endif
 }
@@ -412,6 +418,10 @@ void Context::pinBootstrapMembers() {
 }
 
 Context::~Context() {
+    // immediate 值只由 VM 栈保活，所有 VM 必须先于 Context 销毁。
+    assert(immediateLive_ == 0 && "immediate values leaked past Context teardown");
+    for (Value* v : immediateFree_) alloc_->free(v);
+    immediateFree_.clear();
     // 0. 关闭外部任务队列：Worker 线程此后投递会被拒绝，已排队任务随队列销毁。
     //    必须先于 GC 销毁（任务可能持有 WorkerState 等跨线程对象）。
     {
@@ -623,6 +633,127 @@ Value* Context::createEphemeral(IType* type, IData* data) {
         return oomValue_;
     }
     return v;
+}
+
+// —— immediate（ADR-068）——
+// 不进 values_、不参与标记；owner 存本 Context，pinRef 归零时即时回收。
+Value* Context::createImmediateRaw(IType* type, IData* data) {
+    assertOwnerThread();
+    void* p;
+    if (!immediateFree_.empty()) {
+        p = immediateFree_.back();
+        immediateFree_.pop_back();
+    } else {
+        p = alloc_->alloc(sizeof(Value));
+        if (p == nullptr) return nullptr;
+    }
+    Value* v = new (p) Value(type, data);
+    v->markImmediate();
+    v->setImmediateOwner(this);
+    ++immediateLive_;
+    ++creationStats_.immediate;
+    ++creationStats_.byKind[static_cast<size_t>(type->kind())];
+    return v;
+}
+
+void Context::releaseImmediate(Value* v) {
+    assert(v != nullptr && v->immediate() && "releaseImmediate on non-immediate");
+    IData* d = v->data();
+    v->~Value();
+    if (d != nullptr) gc_->releaseData(d);
+    if (immediateLive_ > 0) --immediateLive_;
+    immediateFree_.push_back(v);
+}
+
+Value* Context::createImmediateNumber(double n) {
+    if (Value* v = internSmallInt(n)) return v;
+    Value* v = createImmediateRaw(getNumberType(), nullptr);
+    if (v == nullptr) return oomValue_;
+    v->setInlineNumber(n);
+    return v;
+}
+
+Value* Context::createImmediateString(std::string_view s) {
+    IData* data = internStringData(s);
+    if (data == nullptr) return oomValue_;
+    Value* v = createImmediateRaw(getStringType(), data);
+    if (v == nullptr) {
+        gc_->releaseData(data);
+        return oomValue_;
+    }
+    return v;
+}
+
+Value* Context::createImmediateBigInt(const neo::bigint::BigInt& value) {
+    IData* data = gc_->allocData<BigIntData>(value);
+    if (data == nullptr) return oomValue_;
+    Value* v = createImmediateRaw(getBigIntType(), data);
+    if (v == nullptr) {
+        gc_->releaseData(data);
+        return oomValue_;
+    }
+    return v;
+}
+
+Value* Context::cloneValueImmediate(Value* source) {
+    if (source == nullptr) return createEphemeralUndefined();
+    switch (source->type()->kind()) {
+        case TypeKind::Undefined:
+            return createEphemeralUndefined();
+        case TypeKind::Null:
+            return createEphemeralNull();
+        case TypeKind::Boolean:
+            return createBoolean(
+                static_cast<BooleanData*>(source->data())->value);
+        case TypeKind::Number: {
+            double n = detail::numberValue(source);
+            if (Value* v = internSmallInt(n)) return v;
+            Value* v = createImmediateRaw(source->type(), nullptr);
+            if (v == nullptr) return oomValue_;
+            v->setInlineNumber(n);
+            return v;
+        }
+        case TypeKind::String:
+        case TypeKind::BigInt:
+        case TypeKind::Symbol: {
+            Value* v = createImmediateRaw(source->type(), source->data());
+            if (v == nullptr) return oomValue_;
+            return v;
+        }
+        default:
+            break;
+    }
+    // 非叶子：仍走 transient tracked 副本（共享 data）。
+    Value* copy = createValueRaw(source->type(), source->data());
+    if (copy == nullptr) return oomValue_;
+    return copy;
+}
+
+Value* Context::materialize(Value* v) {
+    if (v == nullptr || !v->immediate()) return v;
+    if (v->inlinePrimitive()) {
+        IData* data = gc_->allocData<NumberData>(v->inlineNumber());
+        if (data == nullptr) return oomValue_;
+        Value* copy = createValueRaw(v->type(), data);
+        if (copy == nullptr) {
+            gc_->releaseData(data);
+            return oomValue_;
+        }
+        return copy;
+    }
+    Value* copy = createValueRaw(v->type(), v->data());
+    if (copy == nullptr) return oomValue_;
+    return copy;
+}
+
+void Context::releaseValuePin(Value* v) {
+    if (v == nullptr || v->dead()) return;
+    if (!v->immediate()) {
+        v->pinRefDec();
+        return;
+    }
+    if (v->pinRef() > 0) v->pinRefDec();
+    if (v->pinRef() == 0) releaseImmediate(v);
 }
 
 Value* Context::createEphemeralUndefined() {
@@ -889,8 +1020,50 @@ Value* Context::toString(Value* self) {
 
 // —— 函数调用（ADR-022）——
 
+Value** Context::materializeArgs(size_t argc, Value* argv[], Value** small,
+                                 std::vector<Value*>& heap, bool& need) {
+    need = false;
+    if (argv == nullptr) return argv;
+    for (size_t i = 0; i < argc; ++i) {
+        if (argv[i] != nullptr && argv[i]->immediate()) {
+            need = true;
+            break;
+        }
+    }
+    if (!need) return argv;
+    Value** dst = small;
+    if (argc > kInlineArgCount) {
+        heap.resize(argc);
+        dst = heap.data();
+    }
+    for (size_t i = 0; i < argc; ++i) {
+        dst[i] = materialize(argv[i]);
+        if (dst[i] != nullptr) dst[i]->pinRefInc();
+    }
+    return dst;
+}
+
+void Context::unpinArgs(size_t argc, Value** args) {
+    for (size_t i = 0; i < argc; ++i) {
+        if (args[i] != nullptr) args[i]->pinRefDec();
+    }
+}
+
 Value* Context::call(Value* fn, Value* thisArg, size_t argc, Value* argv[]) {
-    return fn->type()->call(this, fn, thisArg, argc, argv);
+    // thisArg 也会被被调方写入函数环境（setThis），须物化并临时钉住（ADR-068）。
+    bool pinThis = thisArg != nullptr && thisArg->immediate();
+    if (pinThis) {
+        thisArg = materialize(thisArg);
+        if (thisArg != nullptr) thisArg->pinRefInc();
+    }
+    Value* small[kInlineArgCount];
+    std::vector<Value*> heap;
+    bool need = false;
+    Value** args = materializeArgs(argc, argv, small, heap, need);
+    Value* r = fn->type()->call(this, fn, thisArg, argc, args);
+    if (need) unpinArgs(argc, args);
+    if (pinThis && thisArg != nullptr) thisArg->pinRefDec();
+    return r;
 }
 
 Value* Context::construct(Value* fn, size_t argc, Value* argv[]) {
@@ -901,7 +1074,12 @@ Value* Context::construct(Value* fn, Value* newTarget, size_t argc, Value* argv[
     // new.target 是构造期的 Context 级动态值：保存/恢复，嵌套构造不串。
     Value* saved = newTarget_;
     newTarget_ = newTarget != nullptr ? newTarget : fn;
-    Value* r = fn->type()->construct(this, fn, argc, argv);
+    Value* small[kInlineArgCount];
+    std::vector<Value*> heap;
+    bool need = false;
+    Value** args = materializeArgs(argc, argv, small, heap, need);
+    Value* r = fn->type()->construct(this, fn, argc, args);
+    if (need) unpinArgs(argc, args);
     // 原生构造器按 NewTarget.prototype 决定实例原型（§10.1.13
     // OrdinaryCreateFromConstructor 的子类化效果）。脚本构造器已在自身
     // 构造逻辑中处理 new.target，且可能显式返回对象，故不在此改写。
@@ -2120,7 +2298,7 @@ Value* Context::defineClassField(Value* classCtor, Value* key,
 
 void Context::bindFunctionThis(Value* fn, Value* thisValue) {
     if (fn == nullptr || fn->type()->kind() != TypeKind::Function) return;
-    static_cast<FunctionData*>(fn->data())->self = thisValue;
+    static_cast<FunctionData*>(fn->data())->self = materialize(thisValue);
 }
 
 Value* Context::cloneValue(Value* source) {
@@ -2818,6 +2996,8 @@ Value* Context::createPrimitiveWrapper(Value* primitive, std::string_view bindNa
         default:
             return detail::typeError(this, "Primitive wrapper requires a primitive value");
     }
+    primitive = materialize(primitive);
+    if (primitive == oomValue_) return oomValue_;
     auto* d = gc_->allocData<PrimitiveWrapperData>();
     if (d == nullptr) return oomValue_;
     d->primitiveValue = primitive;
@@ -2831,6 +3011,8 @@ Value* Context::createPrimitiveWrapper(Value* primitive, std::string_view bindNa
 
 Value* Context::createArrayIterator(Value* iteratedObject, ArrayIterationKind kind,
                                     std::string_view bindName) {
+    iteratedObject = materialize(iteratedObject);
+    if (iteratedObject == oomValue_) return oomValue_;
     auto* d = gc_->allocData<ArrayIteratorData>();
     if (d == nullptr) return oomValue_;
     d->iteratedObject = iteratedObject;
@@ -2848,6 +3030,8 @@ Value* Context::createStringIterator(Value* string, std::string_view bindName) {
     if (string == nullptr || string->type()->kind() != TypeKind::String) {
         return detail::typeError(this, "String iterator requires a string");
     }
+    string = materialize(string);
+    if (string == oomValue_) return oomValue_;
     auto* d = gc_->allocData<StringIteratorData>();
     if (d == nullptr) return oomValue_;
     d->iteratedString = string;
@@ -2866,6 +3050,10 @@ Value* Context::createRegExpStringIterator(Value* regexp, Value* string,
     if (regexp == nullptr || string == nullptr) {
         return detail::typeError(this, "invalid RegExp string iterator");
     }
+    regexp = materialize(regexp);
+    if (regexp == oomValue_) return oomValue_;
+    string = materialize(string);
+    if (string == oomValue_) return oomValue_;
     auto* d = gc_->allocData<RegExpStringIteratorData>();
     if (d == nullptr) return oomValue_;
     d->regexp = regexp;
@@ -2940,6 +3128,10 @@ Value* Context::createRegExp(
 
 Value* Context::createIteratorWrapper(Value* iterated, Value* nextMethod,
                                       std::string_view bindName) {
+    iterated = materialize(iterated);
+    if (iterated == oomValue_) return oomValue_;
+    nextMethod = materialize(nextMethod);
+    if (nextMethod == oomValue_) return oomValue_;
     auto* d = gc_->allocData<IteratorWrapperData>();
     if (d == nullptr) return oomValue_;
     d->iterated = iterated;
@@ -2955,6 +3147,12 @@ Value* Context::createIteratorWrapper(Value* iterated, Value* nextMethod,
 Value* Context::createIteratorHelper(Value* underlying, Value* nextMethod,
                                      IteratorHelperKind kind, Value* callback,
                                      double counter, std::string_view bindName) {
+    underlying = materialize(underlying);
+    if (underlying == oomValue_) return oomValue_;
+    nextMethod = materialize(nextMethod);
+    if (nextMethod == oomValue_) return oomValue_;
+    callback = materialize(callback);
+    if (callback == oomValue_) return oomValue_;
     auto* d = gc_->allocData<IteratorHelperData>();
     if (d == nullptr) return oomValue_;
     d->underlying = underlying;
@@ -2970,6 +3168,8 @@ Value* Context::createIteratorHelper(Value* underlying, Value* nextMethod,
 }
 
 Value* Context::createWeakRef(Value* target, std::string_view bindName) {
+    target = materialize(target);
+    if (target == oomValue_) return oomValue_;
     auto* d = gc_->allocData<WeakRefData>();
     if (d == nullptr) return oomValue_;
     d->target = target;
@@ -2983,6 +3183,8 @@ Value* Context::createWeakRef(Value* target, std::string_view bindName) {
 
 Value* Context::createFinalizationRegistry(Value* cleanupCallback,
                                            std::string_view bindName) {
+    cleanupCallback = materialize(cleanupCallback);
+    if (cleanupCallback == oomValue_) return oomValue_;
     auto* d = gc_->allocData<FinalizationRegistryData>();
     if (d == nullptr) return oomValue_;
     d->cleanupCallback = cleanupCallback;
@@ -3700,6 +3902,7 @@ Value* Context::createPromise(std::string_view bindName) {
 Value* Context::createInterrupt(InterruptKind kind, uint64_t offset, Value* value) {
     // 无载荷时用 undefined（value 契约上永不为 nullptr）
     Value* payload = value != nullptr ? value : createUndefined();
+    payload = materialize(payload);
     if (payload == oomValue_) return payload;
     auto* d = gc_->allocData<InterruptData>(kind, offset, payload);
     if (d == nullptr) return oomValue_;
@@ -3722,11 +3925,25 @@ Value* Context::createCoroutine(Value* target, Value* receiver, size_t argc, Val
         return detail::typeError(this, "coroutine target is not resumable");
     }
 
+    // 参数会写入协程执行作用域，须先物化 immediate（ADR-068）。
+    receiver = materialize(receiver);
+    if (receiver == oomValue_) return receiver;
+    std::vector<Value*> matArgs;
+    Value** args = argv;
+    if (argc > 0) {
+        matArgs.resize(argc);
+        for (size_t i = 0; i < argc; ++i) {
+            matArgs[i] = materialize(argv[i]);
+            if (matArgs[i] == oomValue_) return matArgs[i];
+        }
+        args = matArgs.data();
+    }
+
     // script 生成器：调用时同步执行参数绑定（可能抛错），保存 BodyStart 现场。
     // async 函数也走协程，但不是生成器（无 BodyStart），仍由首次 resume 运行。
     GeneratorPrelude prelude;
     if (fd->isScript && fd->generator) {
-        prelude = prepareGeneratorCoroutine(this, target, receiver, argc, argv);
+        prelude = prepareGeneratorCoroutine(this, target, receiver, argc, args);
         if (prelude.error != nullptr) return prelude.error;
     }
 
@@ -3745,7 +3962,7 @@ Value* Context::createCoroutine(Value* target, Value* receiver, size_t argc, Val
     if (d->yielded == oomValue_) return d->yielded;
     d->sentValue = createUndefined();
     if (d->sentValue == oomValue_) return d->sentValue;
-    if (argc > 0) d->initialArgs.assign(argv, argv + argc);
+    if (argc > 0) d->initialArgs.assign(args, args + argc);
     d->execScope = prelude.execScope;
     d->vmState = prelude.vmState;
     // 恢复驱动按 target 种类选择：script 函数走 VM 状态快照，native 走阶段机。
@@ -3780,10 +3997,24 @@ Value* Context::createAsyncGenerator(Value* target, Value* receiver, size_t argc
         return detail::typeError(this, "async generator target is not resumable");
     }
 
+    // 参数会写入协程执行作用域，须先物化 immediate（ADR-068）。
+    receiver = materialize(receiver);
+    if (receiver == oomValue_) return receiver;
+    std::vector<Value*> matArgs;
+    Value** args = argv;
+    if (argc > 0) {
+        matArgs.resize(argc);
+        for (size_t i = 0; i < argc; ++i) {
+            matArgs[i] = materialize(argv[i]);
+            if (matArgs[i] == oomValue_) return matArgs[i];
+        }
+        args = matArgs.data();
+    }
+
     // script 异步生成器：参数绑定同样在调用时同步完成。
     GeneratorPrelude prelude;
     if (fd->isScript && fd->generator) {
-        prelude = prepareGeneratorCoroutine(this, target, receiver, argc, argv);
+        prelude = prepareGeneratorCoroutine(this, target, receiver, argc, args);
         if (prelude.error != nullptr) return prelude.error;
     }
 
@@ -3803,7 +4034,7 @@ Value* Context::createAsyncGenerator(Value* target, Value* receiver, size_t argc
     if (d->yielded == oomValue_) return d->yielded;
     d->sentValue = createUndefined();
     if (d->sentValue == oomValue_) return d->sentValue;
-    if (argc > 0) d->initialArgs.assign(argv, argv + argc);
+    if (argc > 0) d->initialArgs.assign(args, args + argc);
     d->execScope = prelude.execScope;
     d->vmState = prelude.vmState;
     d->resume = fd->isScript ? resumeScriptCoroutine : resumeNativeCoroutine;
@@ -3840,6 +4071,7 @@ Value* Context::resumeCoroutine(Value* coroutine, Value* sentValue) {
     }
 
     Value* sent = sentValue != nullptr ? sentValue : createUndefined();
+    sent = materialize(sent);
     if (sent == oomValue_) return sent;
     co->sentValue = sent;
 
@@ -3862,6 +4094,8 @@ Value* Context::resumeCoroutine(Value* coroutine, Value* sentValue) {
 // —— 错误值创建（ADR-006 异常即值 + ADR-017 §4 Fatal）——
 
 Value* Context::createException(Value* child) {
+    child = materialize(child);
+    if (child == oomValue_) return child;
     return createTracked(getExceptionType(), gc_->allocData<ExceptionData>(child), {});
 }
 

@@ -13,6 +13,7 @@
 
 #include "core/IContext.h"
 #include "core/IGCEngine.h"
+#include "core/IImmediateFactory.h"
 #include "core/ModuleEntry.h"
 #include "core/Scope.h"
 #include "core/Value.h"
@@ -43,6 +44,7 @@ namespace neo::core {
 struct ValueCreationStats {
     uint64_t tracked = 0;    // createTracked（登记到 current scope）
     uint64_t ephemeral = 0;  // createEphemeral（不登记 scope，但仍注册进 GC）
+    uint64_t immediate = 0;  // createImmediate（不进 GC 跟踪表，ADR-068）
     // 按 TypeKind 的分配数。只在 Context 的真实创建路径统计，避免读取
     // 测试用占位 IType（reinterpret_cast）的 kind()。
     std::array<uint64_t, kTypeKindCount> byKind{};
@@ -59,7 +61,7 @@ struct TransparentStringHash {
     }
 };
 
-class Context : public IContext {
+class Context : public IContext, public IImmediateFactory {
     // 线程亲和（多线程模型）：Context/Scope/Value/GC 只允许在创建线程访问。
     // 跨线程只允许经过 MessageQueue 传递序列化消息。
     std::thread::id ownerThread_;
@@ -922,6 +924,29 @@ private:
     // 创建 Value 但不登记到 current scope（表达式临时值，ADR-065 §6）。
     // data 已分配；失败返回 OOM 哨兵并回收游离 data。
     Value* createEphemeral(IType* type, IData* data);
+    // —— immediate（ADR-068，IImmediateFactory）——
+    // 分配 immediate Value：不进 values_，owner 存本 Context，释放经 free-list。
+    Value* createImmediateRaw(IType* type, IData* data);
+    // 回收 immediate：析构 Value（data ref--，归 0 则释放）并归还槽位。
+    void releaseImmediate(Value* v);
+    // 实参物化（ADR-068）：被调方（native/脚本）都可能把实参落盘，故调用前
+    // 把 immediate 实参物化为 tracked 并临时 pin 住，调用后 unpinArgs。
+    // 返回实际 argv；need==false 时原样返回、无需 unpin。
+    static constexpr size_t kInlineArgCount = 8;
+    Value** materializeArgs(size_t argc, Value* argv[], Value** small,
+                            std::vector<Value*>& heap, bool& need);
+    void unpinArgs(size_t argc, Value** args);
+    Value* createImmediateNumber(double n) override;
+    Value* createImmediateString(std::string_view s) override;
+    Value* createImmediateBigInt(const neo::bigint::BigInt& value) override;
+    Value* cloneValueImmediate(Value* source) override;
+    Value* materialize(Value* v) override;
+    void releaseValuePin(Value* v) override;
+    size_t immediateCount() const override { return immediateLive_; }
+
+    // immediate 槽位复用链表；~Context 时统一归还 allocator。
+    std::vector<Value*> immediateFree_;
+    size_t immediateLive_ = 0;
     // 为新 Value 接管而克隆 data。
     // 简单类型：clone 分配新 data（ref=0），由新 Value 构造计入引用。
     // 复杂对象：clone 共享 data 并 ref++（ADR-019 §2），与新 Value 构造的引用重复，

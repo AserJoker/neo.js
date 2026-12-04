@@ -58,6 +58,10 @@ public:
     void visit(Value* v) override {
         // dead：popScope 已提前析构（data 已释放），等待 sweep 回收内存。
         if (v == nullptr || v->dead()) return;
+        // immediate 不在 values_ 中，也不应出现在作用域/data 子节点里：
+        // 出现在 GC 图即说明某处漏了物化（ADR-068 §7）。
+        assert(!v->immediate() &&
+               "immediate value escaped into GC graph (missing materialize)");
         if (v->markEpoch() == epoch_) return;
         v->setMarkEpoch(epoch_);
         IData* data = v->data();

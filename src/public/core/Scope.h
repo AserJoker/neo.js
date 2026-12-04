@@ -39,6 +39,7 @@
 #include "core/Value.h"
 #include "infra/IAllocator.h"
 
+#include <cassert>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -275,6 +276,8 @@ public:
     // 同一 Value 多次 add 会多次登记（GC 标记幂等，无副作用）。
     // scopeRef 按出现次数计数（ADR-065），供 popScope 判定「本作用域是否唯一持有者」。
     void add(Value* v) {
+        // immediate 只允许存在于 VM 栈；进入作用域前必须物化（ADR-068）。
+        assert(v == nullptr || !v->immediate());
         values_.push_back(v);
         v->scopeRefInc();
     }
@@ -302,6 +305,7 @@ public:
     // 绑定名字→Value（借用，不影响可达性；Value 需先 add 跟踪）。
     // 重名绑定覆盖旧条目（同时清除同名间接绑定）。
     void bind(std::string_view name, Value* v, bool mutableBinding = true) {
+        assert(v == nullptr || !v->immediate());
         importBindings_.erase(std::string(name));
         namedValues_[std::string(name)] =
             Binding{v, mutableBinding, true, false};
