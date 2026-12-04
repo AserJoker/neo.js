@@ -637,6 +637,44 @@ NEO_DATE_SETTER(dateSetMilliseconds, DateField::Milliseconds, 1)
 
 #undef NEO_DATE_SETTER
 
+// —— Annex B.2.4 getYear / setYear ——
+
+Value* dateGetYear(IContext* ctx, Value* self, size_t, Value*[]) {
+    if (asDate(self) == nullptr) {
+        return detail::typeError(ctx, "this is not a Date object");
+    }
+    Components c;
+    if (!componentsOf(dateValueOf(self), c)) {
+        return ctx->createNumber(std::nan(""));
+    }
+    return numberOrNaN(ctx, static_cast<double>(c.year - 1900));
+}
+
+Value* dateSetYear(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
+    if (asDate(self) == nullptr) {
+        return detail::typeError(ctx, "this is not a Date object");
+    }
+    double t = dateValueOf(self);
+    double y = 0;
+    if (Value* err = toNumberArg(ctx, argc, argv, 0, y)) return err;
+    if (std::isnan(y)) {
+        asDate(self)->timeValue = std::nan("");
+        return ctx->createNumber(std::nan(""));
+    }
+    if (!std::isfinite(t)) t = 0.0;
+    Components c;
+    componentsOf(t, c);
+    const double yi = std::trunc(y);
+    const double year = (yi >= 0.0 && yi <= 99.0) ? 1900.0 + yi : y;
+    const double dayNumber =
+        makeDay(year, static_cast<double>(c.month - 1), static_cast<double>(c.day));
+    const double timeNumber = makeTime(
+        static_cast<double>(c.hour), static_cast<double>(c.minute),
+        static_cast<double>(c.second), static_cast<double>(c.ms));
+    asDate(self)->timeValue = timeClip(makeDate(dayNumber, timeNumber));
+    return ctx->createNumber(asDate(self)->timeValue);
+}
+
 // —— 格式化 ——
 
 std::string pad(int64_t value, size_t width) {
@@ -950,6 +988,8 @@ bool registerDateBuiltins(IContext* ctx) {
     for (const auto& g : getters) {
         if (!defineMethod(ctx, proto, g.name, g.fn, 0)) return false;
     }
+    // Annex B.2.4：getYear（length 0）。
+    if (!defineMethod(ctx, proto, "getYear", dateGetYear, 0)) return false;
 
     // —— 5. 原型写入方法 ——
     if (!defineMethod(ctx, proto, "setTime", dateSetTime, 1)) return false;
@@ -970,13 +1010,21 @@ bool registerDateBuiltins(IContext* ctx) {
     for (const auto& s : setters) {
         if (!defineMethod(ctx, proto, s.name, s.fn, s.length)) return false;
     }
+    // Annex B.2.4：setYear（length 1）。
+    if (!defineMethod(ctx, proto, "setYear", dateSetYear, 1)) return false;
 
     // —— 6. 格式化 ——
     if (!defineMethod(ctx, proto, "toString", dateToString, 0)) return false;
     if (!defineMethod(ctx, proto, "toISOString", dateToIsoString, 0)) return false;
     if (!defineMethod(ctx, proto, "toJSON", dateToJson, 1)) return false;
     if (!defineMethod(ctx, proto, "toUTCString", dateToUtcString, 0)) return false;
-    if (!defineMethod(ctx, proto, "toGMTString", dateToUtcString, 0)) return false;
+    // Annex B.2.4.1：toGMTString 与 toUTCString 是同一函数对象。
+    Value* toUtcFn = ctx->getProperty(proto, "toUTCString");
+    if (detail::isErrorValue(toUtcFn)) return false;
+    if (ctx->defineProperty(proto, "toGMTString", toUtcFn, true, false, true)
+            ->type()->kind() == TypeKind::Exception) {
+        return false;
+    }
     if (!defineMethod(ctx, proto, "toDateString", dateToDateString, 0)) return false;
     if (!defineMethod(ctx, proto, "toTimeString", dateToTimeString, 0)) return false;
     // locale 形式：有 Intl 时委托给 %DateTimeFormat%，否则退化为非 locale 形式。
