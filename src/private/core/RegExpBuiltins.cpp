@@ -490,16 +490,16 @@ Value* regexpCompile(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
     std::string pattern;
     std::string flags;
     if (patternArg->type()->kind() == TypeKind::RegExp) {
-        // §22.2.4.1 step 4：P 取 [[OriginalSource]]，与 flags 是否给出无关。
+        // §B.2.4.1 步骤 3.a：pattern 已是 RegExp 时给出 flags → TypeError。
+        if (flagsArg->type()->kind() != TypeKind::Undefined) {
+            return detail::typeError(
+                ctx, "RegExp.prototype.compile: flags must be undefined when "
+                     "pattern is a RegExp");
+        }
+        // P 取 [[OriginalSource]]，F 取 [[OriginalFlags]]。
         RegExpData* source = regexpData(patternArg);
         pattern = source->source;
-        if (flagsArg->type()->kind() == TypeKind::Undefined) {
-            flags = source->flags;
-        } else {
-            Value* text = toStringArg(ctx, flagsArg);
-            if (isError(text)) return text;
-            flags = *stringData(text);
-        }
+        flags = source->flags;
     } else {
         if (patternArg->type()->kind() == TypeKind::Undefined) {
             pattern.clear();
@@ -508,7 +508,8 @@ Value* regexpCompile(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
             if (isError(text)) return text;
             pattern = *stringData(text);
         }
-        if (argc > 1) {
+        // flags 缺省或显式 undefined 都按空串处理（RegExpInitialize 步骤 3）。
+        if (flagsArg->type()->kind() != TypeKind::Undefined) {
             Value* text = toStringArg(ctx, flagsArg);
             if (isError(text)) return text;
             flags = *stringData(text);
