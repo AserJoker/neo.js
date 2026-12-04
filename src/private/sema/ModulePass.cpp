@@ -54,6 +54,23 @@ std::string moduleExportName(const Node* node) {
     return {};
 }
 
+// 字符串模块名必须是 Well-Formed Unicode（§16.2.1.7.1）：孤立代理码点
+// 在 UTF-8 中编码为 0xED 0xA0..0xBF 的三字节序列。
+bool hasLoneSurrogate(const std::string& text) {
+    for (size_t i = 0; i + 2 < text.size(); ++i) {
+        const auto b0 = static_cast<unsigned char>(text[i]);
+        const auto b1 = static_cast<unsigned char>(text[i + 1]);
+        if (b0 == 0xED && (b1 & 0xE0) == 0xA0) return true;
+    }
+    return false;
+}
+
+bool isWellFormedModuleName(const Node* node) {
+    if (!node || node->kind() != NodeKind::StringLiteral) return true;
+    return !hasLoneSurrogate(
+        static_cast<const StringLiteral&>(*node).value);
+}
+
 class ModuleVisitor final : public IVisitor {
 public:
     explicit ModuleVisitor(AnnotationStore& annotations)
@@ -99,10 +116,15 @@ private:
             if (!specifier) continue;
             Node* local = nullptr;
             switch (specifier->kind()) {
-                case NodeKind::ImportSpecifier:
-                    local =
-                        static_cast<ImportSpecifier&>(*specifier).local.get();
+                case NodeKind::ImportSpecifier: {
+                    auto& entry = static_cast<ImportSpecifier&>(*specifier);
+                    local = entry.local.get();
+                    if (!isWellFormedModuleName(entry.imported.get())) {
+                        context.error(entry.imported->range().start,
+                                      "Import name must be well-formed Unicode");
+                    }
                     break;
+                }
                 case NodeKind::ImportDefaultSpecifier:
                     local = static_cast<ImportDefaultSpecifier&>(*specifier)
                                 .local.get();
@@ -138,6 +160,12 @@ private:
                 continue;
             }
             auto& entry = static_cast<ExportSpecifier&>(*specifier);
+            if (!isWellFormedModuleName(entry.exported.get()) ||
+                !isWellFormedModuleName(entry.local.get())) {
+                context.error(entry.range().start,
+                              "Export name must be well-formed Unicode");
+                continue;
+            }
             const std::string name = moduleExportName(entry.exported.get());
             if (name.empty()) {
                 context.error(entry.range().start, "Invalid export name");
@@ -170,6 +198,11 @@ private:
         auto& declaration = static_cast<ExportAllDeclaration&>(node);
         if (!declaration.exported) return;
 
+        if (!isWellFormedModuleName(declaration.exported.get())) {
+            context.error(declaration.exported->range().start,
+                          "Export name must be well-formed Unicode");
+            return;
+        }
         const std::string name = moduleExportName(declaration.exported.get());
         if (name.empty()) {
             context.error(declaration.range().start, "Invalid export name");

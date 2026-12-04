@@ -678,6 +678,8 @@ public:
     Value* importModule(std::string_view id) override;
     Value* importModuleDynamic(Value* specifier,
                                std::string_view referrer) override;
+    // 已解析 id 的动态 import 执行体；模块求值期间延迟到任务队列。
+    Value* settleDynamicImport(Value* promise, const std::string& id);
     Value* createModuleNamespace(std::string_view bindName = {}) override;
     Value* importMeta() override;
     Value* exportBinding(Value* exports, std::string_view exportName,

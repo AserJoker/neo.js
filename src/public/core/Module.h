@@ -83,6 +83,8 @@ struct ModuleCompilation {
     uint32_t evaluatePc = 0;
     std::vector<ModuleImportBinding> imports;
     std::vector<ModuleExportBinding> exports;
+    // [[RequestedModules]]：按源码出现顺序记录 import/export-from 说明符。
+    std::vector<std::string> requestedModules;
 
     ModuleCompilation();
     ~ModuleCompilation();

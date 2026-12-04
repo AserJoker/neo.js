@@ -124,6 +124,100 @@ std::string resolveSpecifier(const std::vector<Module*>& stack,
     return normalizePath(joined);
 }
 
+// 以模块自身目录解析说明符（不依赖 moduleStack_）。
+std::string resolveFromModule(const Module* mod, std::string_view specifier) {
+    if (!isRelativeSpecifier(specifier)) return std::string(specifier);
+    std::string joined = mod->dirname;
+    if (!joined.empty()) joined.push_back('/');
+    joined += std::string(specifier);
+    return normalizePath(joined);
+}
+
+// ResolveExport（§16.2.1.6.3）：按编译期导出表递归解析，允许循环 re-export
+// 穿过尚未完成实例化的模块。返回 nullptr 表示未找到；ambiguous=true 表示
+// 多个 export * 给出不同绑定。
+Value* resolveExportSlot(Context* ctx, Module* mod, std::string_view name,
+                         std::unordered_set<std::string>& seen,
+                         bool& ambiguous) {
+    std::string key = mod->id;
+    key.push_back('\0');
+    key.append(name);
+    if (!seen.insert(key).second) return nullptr;
+
+    auto* nsData = static_cast<ModuleNamespaceData*>(mod->exports->data());
+    if (nsData->ambiguous.count(std::string(name)) != 0) {
+        ambiguous = true;
+        return nullptr;
+    }
+    if (Value* existing = findExportSlot(mod->exports, name)) return existing;
+
+    for (const ModuleExportBinding& exp : mod->compilation.exports) {
+        if (exp.exportAll || exp.exportName != name) continue;
+        if (exp.specifier.empty()) {
+            // 本地导出可能是普通绑定，也可能是 import 别名（namespace import
+            // 等），两者都要查。
+            Value* slot = nullptr;
+            if (!mod->scope->getImportBindingChain(exp.localName, slot)) {
+                const Scope::Binding* binding =
+                    mod->scope->lookupBindingChain(exp.localName);
+                slot = binding != nullptr ? binding->value : nullptr;
+            }
+            if (slot != nullptr) return slot;
+            // 本地导出名可能是尚未绑定的 import 别名（依赖尚未完成实例化）：
+            // 直接按其 import 记录递归解析源槽位。
+            for (const ModuleImportBinding& imp : mod->compilation.imports) {
+                if (imp.localName != exp.localName) continue;
+                Module* dep = ctx->findModule(resolveFromModule(mod, imp.specifier));
+                if (dep == nullptr) return nullptr;
+                if (imp.namespaceImport) return dep->exports;
+                return resolveExportSlot(ctx, dep, imp.importName, seen,
+                                         ambiguous);
+            }
+            return nullptr;
+        }
+        Module* dep = ctx->findModule(resolveFromModule(mod, exp.specifier));
+        if (dep == nullptr) return nullptr;
+        if (exp.importName.empty()) return dep->exports;
+        return resolveExportSlot(ctx, dep, exp.importName, seen, ambiguous);
+    }
+
+    // export *：同名导出来自多个依赖且绑定不同 → ambiguous。
+    Value* star = nullptr;
+    if (name != "default") {
+        for (const ModuleExportBinding& exp : mod->compilation.exports) {
+            if (!exp.exportAll) continue;
+            Module* dep = ctx->findModule(resolveFromModule(mod, exp.specifier));
+            if (dep == nullptr) continue;
+            Value* resolved =
+                resolveExportSlot(ctx, dep, name, seen, ambiguous);
+            if (ambiguous) return nullptr;
+            if (resolved == nullptr) continue;
+            if (star == nullptr) {
+                star = resolved;
+            } else if (star != resolved) {
+                ambiguous = true;
+                return nullptr;
+            }
+        }
+    }
+    return star;
+}
+
+// 收集模块可见导出名（含 export * 递归），用于建立 export * 的导出表。
+void collectExportNames(Context* ctx, Module* mod,
+                        std::unordered_set<std::string>& out,
+                        std::unordered_set<Module*>& seen) {
+    if (!seen.insert(mod).second) return;
+    for (const ModuleExportBinding& exp : mod->compilation.exports) {
+        if (exp.exportAll) {
+            Module* dep = ctx->findModule(resolveFromModule(mod, exp.specifier));
+            if (dep != nullptr) collectExportNames(ctx, dep, out, seen);
+            continue;
+        }
+        if (exp.exportName != "default") out.insert(exp.exportName);
+    }
+}
+
 // —— 顶层 await 的 Promise 回调（ADR-064）——
 
 // 取 native 回调闭包作用域里捕获的值（与 AsyncNative 同模式）。
@@ -186,6 +280,19 @@ Value* dynamicImportFulfilled(IContext* ctx, Value*, size_t /*argc*/,
     Value* promise = captured(ctx, "__promise");
     Value* ns = captured(ctx, "__ns");
     if (promise != nullptr && ns != nullptr) promiseFulfill(ctx, promise, ns);
+    return undefinedOf(ctx);
+}
+
+// 延迟执行的动态 import（模块求值期间投递为任务）。
+Value* deferredDynamicImport(IContext* ctx, Value*, size_t /*argc*/,
+                             Value* /*argv*/[]) {
+    Value* promise = captured(ctx, "__promise");
+    Value* idValue = captured(ctx, "__id");
+    if (promise != nullptr && idValue != nullptr &&
+        idValue->type()->kind() == TypeKind::String) {
+        static_cast<Context*>(ctx)->settleDynamicImport(
+            promise, static_cast<StringData*>(idValue->data())->value);
+    }
     return undefinedOf(ctx);
 }
 
@@ -409,10 +516,29 @@ Value* Context::instantiateModule(Module* mod) {
         }
         // 副作用导入没有本地绑定，只实例化依赖。
         if (imp.localName.empty()) continue;
-        Value* bindRes =
-            imp.namespaceImport
-                ? bindImportSlot(imp.localName, dep->exports)
-                : bindImport(imp.localName, dep->exports, imp.importName);
+        if (imp.namespaceImport) {
+            Value* bindRes = bindImportSlot(imp.localName, dep->exports);
+            if (bindRes != nullptr && detail::isErrorValue(bindRes)) {
+                return fail(bindRes);
+            }
+            continue;
+        }
+        // 递归解析导出：依赖可能仍在实例化中（循环 re-export）。
+        bool ambiguous = false;
+        std::unordered_set<std::string> seen;
+        Value* slot =
+            resolveExportSlot(this, dep, imp.importName, seen, ambiguous);
+        if (ambiguous) {
+            return fail(detail::errorOf(
+                this, ErrorKind::SyntaxError,
+                "ambiguous export '" + imp.importName + "'"));
+        }
+        if (slot == nullptr) {
+            return fail(detail::errorOf(
+                this, ErrorKind::SyntaxError,
+                "export '" + imp.importName + "' is not defined"));
+        }
+        Value* bindRes = bindImportSlot(imp.localName, slot);
         if (bindRes != nullptr && detail::isErrorValue(bindRes)) {
             return fail(bindRes);
         }
@@ -439,24 +565,28 @@ Value* Context::instantiateModule(Module* mod) {
             if (depRes != nullptr && detail::isErrorValue(depRes)) {
                 return fail(depRes);
             }
-            Value* keys = ownPropertyKeys(dep->exports, true, false);
-            if (detail::isErrorValue(keys)) return fail(keys);
-            PinGuard pinKeys(keys);
-            auto* elements = static_cast<ArrayData*>(keys->data());
-            for (uint32_t i = 0; i < elements->length(); ++i) {
-                Value* key = elements->elementAt(i);
-                if (key == nullptr || key->type()->kind() != TypeKind::String) {
-                    continue;
-                }
-                std::string name =
-                    static_cast<StringData*>(key->data())->value;
-                if (name == "default") continue;
-                Value* slot = findExportSlot(dep->exports, name);
-                if (slot == nullptr) continue;
+            // 导出名从编译期导出表递归收集：依赖可能仍在实例化中，其导出
+            // 尚未物化（循环 re-export）。
+            std::unordered_set<std::string> names;
+            std::unordered_set<Module*> nameSeen;
+            collectExportNames(this, dep, names, nameSeen);
+            for (const std::string& name : names) {
+                bool ambiguous = false;
+                std::unordered_set<std::string> seen;
+                Value* slot =
+                    resolveExportSlot(this, dep, name, seen, ambiguous);
                 auto* nsData =
                     static_cast<ModuleNamespaceData*>(mod->exports->data());
                 if (nsData->ambiguous.count(name) != 0) continue;
                 Value* existing = findExportSlot(mod->exports, name);
+                if (ambiguous) {
+                    if (existing != nullptr) {
+                        static_cast<ModuleNamespaceType*>(mod->exports->type())
+                            ->markAmbiguous(mod->exports, name);
+                    }
+                    continue;
+                }
+                if (slot == nullptr) continue;
                 if (existing != nullptr) {
                     // 两个 export * 提供同名但不同绑定 → ambiguous（§16.2.1.6.3）。
                     if (existing != slot) {
@@ -482,17 +612,23 @@ Value* Context::instantiateModule(Module* mod) {
             return fail(depRes);
         }
         // importName 为空：export * as ns，导出命名空间对象本身。
-        Value* slot = exp.importName.empty()
-                          ? dep->exports
-                          : getExportSlot(dep->exports, exp.importName);
-        if (detail::isErrorValue(slot)) {
-            // 依赖仍在实例化中且导出名无法解析 → 循环 re-export（§16.2.1.6.3）。
-            if (dep->instantiating) {
+        Value* slot = nullptr;
+        if (exp.importName.empty()) {
+            slot = dep->exports;
+        } else {
+            bool ambiguous = false;
+            std::unordered_set<std::string> seen;
+            slot = resolveExportSlot(this, dep, exp.importName, seen, ambiguous);
+            if (ambiguous) {
                 return fail(detail::errorOf(
                     this, ErrorKind::SyntaxError,
-                    "circular import binding '" + exp.importName + "'"));
+                    "ambiguous export '" + exp.importName + "'"));
             }
-            return fail(slot);
+            if (slot == nullptr) {
+                return fail(detail::errorOf(
+                    this, ErrorKind::SyntaxError,
+                    "export '" + exp.importName + "' is not defined"));
+            }
         }
         Value* exportRes =
             exportSlot(mod->exports, exp.exportName, slot);
@@ -806,14 +942,29 @@ Value* Context::innerModuleEvaluation(Module* mod, std::vector<Module*>& stack,
         return nullptr;
     };
 
-    for (const ModuleImportBinding& imp : mod->compilation.imports) {
-        Value* err = visit(imp.specifier);
-        if (err != nullptr) return fail(err);
-    }
-    for (const ModuleExportBinding& exp : mod->compilation.exports) {
-        if (exp.specifier.empty()) continue;
-        Value* err = visit(exp.specifier);
-        if (err != nullptr) return fail(err);
+    // 按源码顺序 DFS 求值（[[RequestedModules]]），import 与 export-from
+    // 交错时不能分两批处理。手工构造的 ModuleCompilation 没有 requestedModules，
+    // 回退到 imports 后 exports 的遍历顺序。
+    std::unordered_set<std::string> requestedSeen;
+    if (!mod->compilation.requestedModules.empty()) {
+        for (const std::string& specifier : mod->compilation.requestedModules) {
+            if (!requestedSeen.insert(specifier).second) continue;
+            Value* err = visit(specifier);
+            if (err != nullptr) return fail(err);
+        }
+    } else {
+        for (const ModuleImportBinding& imp : mod->compilation.imports) {
+            if (imp.specifier.empty()) continue;
+            if (!requestedSeen.insert(imp.specifier).second) continue;
+            Value* err = visit(imp.specifier);
+            if (err != nullptr) return fail(err);
+        }
+        for (const ModuleExportBinding& exp : mod->compilation.exports) {
+            if (exp.specifier.empty()) continue;
+            if (!requestedSeen.insert(exp.specifier).second) continue;
+            Value* err = visit(exp.specifier);
+            if (err != nullptr) return fail(err);
+        }
     }
     moduleStack_.pop_back();
 
@@ -961,6 +1112,30 @@ Value* Context::importModuleDynamic(Value* specifier,
         id = normalizePath(joined);
     }
 
+    // 模块求值期间的动态 import 不能抢占当前 DFS：投递到任务队列，待当前
+    // 模块图求值完成后再加载（§16.2.1.6.1，verify-dfs）。
+    if (!moduleStack_.empty()) {
+        Value* task = createNativeFunction(deferredDynamicImport, 0);
+        if (task == oomValue_) {
+            promiseReject(this, promise, oomValue_);
+            return promise;
+        }
+        Value* idValue = createString(id);
+        if (idValue == oomValue_) {
+            promiseReject(this, promise, oomValue_);
+            return promise;
+        }
+        captureValue(task, "__promise", promise);
+        captureValue(task, "__id", idValue);
+        // 任务实体由任务队列作为 GC 根持有，出队执行后释放。
+        postTask(task);
+        return promise;
+    }
+    return settleDynamicImport(promise, id);
+}
+
+Value* Context::settleDynamicImport(Value* promise, const std::string& id) {
+    PinGuard pinPromise(promise);
     Value* ns = importModule(id);
     if (ns != nullptr && detail::isErrorValue(ns)) {
         promiseReject(this, promise,
@@ -1074,8 +1249,10 @@ Value* Context::getExportSlot(Value* exports, std::string_view exportName) {
     }
     Value* slot = findExportSlot(exports, exportName);
     if (slot == nullptr) {
-        return detail::referenceError(
-            this, "export '" + std::string(exportName) + "' is not defined");
+        // ResolveExport 失败属于链接期错误（§16.2.1.6.3），非运行时 ReferenceError。
+        return detail::errorOf(this, ErrorKind::SyntaxError,
+                               "export '" + std::string(exportName) +
+                                   "' is not defined");
     }
     return slot;
 }
@@ -1131,8 +1308,9 @@ Value* Context::bindImport(std::string_view localName, Value* namespaceObj,
     }
     Value* slot = findExportSlot(namespaceObj, exportName);
     if (slot == nullptr) {
-        return detail::referenceError(
-            this, "export '" + std::string(exportName) + "' is not defined");
+        return detail::errorOf(this, ErrorKind::SyntaxError,
+                               "export '" + std::string(exportName) +
+                                   "' is not defined");
     }
     return bindImportSlot(localName, slot);
 }

@@ -44,6 +44,8 @@ public:
 
     // §10.4.6 内部方法：导出只读、不可删、不可扩展、键序排序。
     Value* setProperty(IContext* ctx, Value* self, Value* key, Value* value) override;
+    // §10.4.6.7 [[HasProperty]]：只看导出名，不读取绑定值（未初始化也返回 true）。
+    Value* hasProperty(IContext* ctx, Value* self, Value* key) override;
     Value* setWithReceiver(IContext* ctx, Value* self, const PropertyKey& key,
                            Value* value, Value* receiver) override;
     Value* deleteProperty(IContext* ctx, Value* self, Value* key) override;

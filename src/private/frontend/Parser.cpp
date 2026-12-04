@@ -2259,7 +2259,9 @@ NodePtr Parser::parseBinaryExpression(int minPrecedence) {
 }
 
 NodePtr Parser::parseUnaryExpression() {
-    if (inAsync_ && at(TokenKind::Identifier) && current_.text == "await") {
+    // 转义的 await（如 \u0061wait）不是关键字，不能构成 await 表达式。
+    if (inAsync_ && at(TokenKind::Identifier) && current_.text == "await" &&
+        !current_.hasEscape) {
         return parseAwaitExpression();
     }
 

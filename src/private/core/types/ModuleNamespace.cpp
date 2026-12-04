@@ -53,6 +53,17 @@ Value* ModuleNamespaceType::setProperty(IContext* ctx, Value* self, Value* key,
     return value;
 }
 
+Value* ModuleNamespaceType::hasProperty(IContext* ctx, Value* self, Value* key) {
+    auto* d = static_cast<ModuleNamespaceData*>(self->data());
+    PropertyKey pk;
+    if (Value* err = toPropertyKey(ctx, key, pk)) return err;
+    if (pk.isSymbol) {
+        Value* tag = ctx->getWellKnownSymbol(WellKnownSymbol::ToStringTag);
+        return ctx->createBoolean(tag != nullptr && pk.symbol == tag->data());
+    }
+    return ctx->createBoolean(d->properties.find(pk.name) != d->properties.end());
+}
+
 Value* ModuleNamespaceType::deleteProperty(IContext* ctx, Value* self, Value* key) {
     PropertyKey pk;
     if (Value* err = toPropertyKey(ctx, key, pk)) return err;
@@ -174,6 +185,13 @@ Value* ModuleNamespaceType::getOwnProperty(IContext* ctx, Value* self,
     if (it == d->properties.end()) {
         exists = false;
         return nullptr;
+    }
+    // §10.4.6.4 [[GetOwnProperty]]：绑定尚未初始化时读取描述符同样抛
+    // ReferenceError（hasOwnProperty / keys / propertyIsEnumerable 均经此）。
+    if (it->second.value != nullptr &&
+        it->second.value->type()->kind() == TypeKind::Uninitialized) {
+        return detail::referenceError(
+            ctx, "Cannot access '" + key.name + "' before initialization");
     }
     out = it->second;
     out.writable = true;

@@ -137,7 +137,9 @@ std::string exportNameOf(const Node* node) {
 
 Compiler::Compiler(const frontend::Program& program,
                    const sema::SemaResult& sema, CompilerOptions options)
-    : program_(program), sema_(sema), options_(std::move(options)) {}
+    : program_(program), sema_(sema), options_(std::move(options)) {
+    moduleCode_ = program.sourceType == SourceType::Module;
+}
 
 CompileResult Compiler::compile() {
     // 动态 import 的相对说明符以本 Code 所属模块 id 为基准。
@@ -165,6 +167,7 @@ CompileResult Compiler::compile() {
     result.evaluatePc = evaluatePc_;
     result.imports = std::move(imports_);
     result.exports = std::move(exports_);
+    result.requestedModules = std::move(requestedModules_);
     return result;
 }
 
@@ -287,6 +290,27 @@ void Compiler::compileModule() {
     // [2] 函数定义区：import 绑定完成后创建函数对象。
     instantiatePc_ = code_->here();
     hoistFunctions(program_.body);
+    // 匿名 export default function 也是函数声明，须在实例化阶段创建并初始化
+    // 默认槽位（§16.2.1.6.2），否则导入方在求值前读取会命中 TDZ。
+    for (const NodePtr& statement : program_.body) {
+        if (!statement ||
+            statement->kind() != NodeKind::ExportDefaultDeclaration) {
+            continue;
+        }
+        const auto& exportDefault =
+            static_cast<const frontend::ExportDefaultDeclaration&>(*statement);
+        if (!exportDefault.declaration ||
+            exportDefault.declaration->kind() != NodeKind::FunctionDeclaration) {
+            continue;
+        }
+        const auto& function = static_cast<const frontend::FunctionDeclaration&>(
+            *exportDefault.declaration);
+        if (function.id || !function.body) continue;
+        compileFunctionObject(*exportDefault.declaration, function.params,
+                              *function.body, false, "default",
+                              function.generator, function.async);
+        code_->initialize(kDefaultSlot);
+    }
     code_->halt();
 
     // [3] 源码逻辑入口：求值阶段执行。
@@ -1804,6 +1828,7 @@ void Compiler::compileImportDeclaration(
     }
     const std::string& specifier =
         static_cast<const frontend::StringLiteral&>(*node.source).value;
+    requestedModules_.push_back(specifier);
 
     // 副作用导入（import "x" / import {} from "x"）：无本地绑定，但仍须
     // 记录依赖，以便 link/求值阶段加载并执行该模块。
@@ -1911,12 +1936,21 @@ void Compiler::compileExportNamedDeclaration(
                         const auto& entry =
                             static_cast<const frontend::VariableDeclarator&>(
                                 *declarator);
-                        if (entry.id &&
-                            entry.id->kind() == NodeKind::Identifier) {
+                        if (!entry.id) continue;
+                        if (entry.id->kind() == NodeKind::Identifier) {
                             const std::string& name =
                                 static_cast<const frontend::Identifier&>(
                                     *entry.id)
                                     .name;
+                            exports_.push_back(neo::core::ModuleExportBinding{
+                                name, name, {}, {}, false});
+                            continue;
+                        }
+                        // export const { a, b } = ...：解构模式中的每个名字
+                        // 都是导出绑定。
+                        std::vector<std::string> names;
+                        collectPatternNames(*entry.id, names);
+                        for (const std::string& name : names) {
                             exports_.push_back(neo::core::ModuleExportBinding{
                                 name, name, {}, {}, false});
                         }
@@ -1957,12 +1991,17 @@ void Compiler::compileExportNamedDeclaration(
         }
     }
 
+    std::string source;
+    if (node.source && node.source->kind() == NodeKind::StringLiteral) {
+        source = static_cast<const frontend::StringLiteral&>(*node.source).value;
+        requestedModules_.push_back(source);
+    }
+    // `export {} from "x"` 没有导出项，但仍须请求并实例化该模块（§16.2.1.6）。
+    if (node.specifiers.empty() && !source.empty()) {
+        imports_.push_back(
+            neo::core::ModuleImportBinding{"", source, "", false});
+    }
     if (!node.specifiers.empty()) {
-        std::string source;
-        if (node.source && node.source->kind() == NodeKind::StringLiteral) {
-            source =
-                static_cast<const frontend::StringLiteral&>(*node.source).value;
-        }
         for (const NodePtr& specifierNode : node.specifiers) {
             if (!specifierNode ||
                 specifierNode->kind() != NodeKind::ExportSpecifier) {
@@ -2012,10 +2051,7 @@ void Compiler::compileExportDefaultDeclaration(
             code_->pushUndefined();
             return;
         }
-        compileFunctionObject(declaration, function.params, *function.body,
-                              false, "default", function.generator,
-                              function.async);
-        code_->initialize(kDefaultSlot);
+        // 函数对象已在实例化区创建并初始化默认槽位，这里只登记导出。
         exports_.push_back(neo::core::ModuleExportBinding{
             "default", std::string(kDefaultSlot), {}, {}, false});
         return;
@@ -2027,7 +2063,9 @@ void Compiler::compileExportDefaultDeclaration(
         const bool named =
             klass.id && klass.id->kind() == NodeKind::Identifier;
         compileClassDeclaration(klass, !named);
-        if (!named) code_->setFuncName("default");
+        // §15.2.3.11 step 4：仅当类没有自有 "name"（如 static name 方法）
+        // 时才按 default 推断名字。
+        if (!named) code_->setFuncNameIfAbsent("default");
         if (named) {
             const std::string& name =
                 static_cast<const frontend::Identifier&>(*klass.id).name;
@@ -2057,6 +2095,7 @@ void Compiler::compileExportAllDeclaration(
     }
     std::string specifier =
         static_cast<const frontend::StringLiteral&>(*node.source).value;
+    requestedModules_.push_back(specifier);
     if (node.exported) {
         // export * as ns from "m"：导出命名空间对象本身。
         std::string exportName = exportNameOf(node.exported.get());
@@ -3128,6 +3167,11 @@ void Compiler::compilePropertyKey(const frontend::Property& node) {
 }
 
 void Compiler::compileThisExpression(const frontend::ThisExpression&) {
+    // 模块顶层 this 为 undefined；函数体内仍按调用期 this 解析。
+    if (moduleCode_ && functionDepth_ == 0) {
+        code_->pushUndefined();
+        return;
+    }
     code_->loadThis();
 }
 

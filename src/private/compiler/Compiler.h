@@ -71,6 +71,8 @@ struct CompileResult {
     uint32_t evaluatePc = 0;
     std::vector<neo::core::ModuleImportBinding> imports;
     std::vector<neo::core::ModuleExportBinding> exports;
+    // [[RequestedModules]]：按源码顺序记录 import/export-from 说明符。
+    std::vector<std::string> requestedModules;
 
     bool ok() const { return code != nullptr && errors.empty(); }
 };
@@ -323,6 +325,7 @@ private:
     uint32_t evaluatePc_ = 0;
     std::vector<neo::core::ModuleImportBinding> imports_;
     std::vector<neo::core::ModuleExportBinding> exports_;
+    std::vector<std::string> requestedModules_;
     // 每层 ChainExpression 一个待回填的短路跳转列表（支持嵌套链）。
     std::vector<std::vector<uint32_t>> chainEndPatches_;
     // 每层 class 的私有名表（支持嵌套 class 的词法解析）。
@@ -362,6 +365,8 @@ private:
     // 当前代码是否是脚本全局代码：var/函数声明落到 global object 属性，
     // let/const 需检查不可配置全局属性冲突（§9.1.1.4）。
     bool globalCode_ = false;
+    // 当前代码是否模块代码：模块顶层 `this` 恒为 undefined（§16.2.1.5）。
+    bool moduleCode_ = false;
     // 函数体嵌套深度：0 表示模块/脚本顶层，用于静态标记 [[HasTLA]]。
     size_t functionDepth_ = 0;
     // eval 完成值保存槽/循环 V 槽的唯一编号（惰性定义在运行时作用域）。
