@@ -74,14 +74,16 @@ Value* g_nestedTarget = nullptr;
 
 Value* loaderAnswer(IContext* ctx, Value* exports) {
     ++g_calls;
-    ctx->defineProperty(exports, "answer", ctx->createNumber(42));
+    ctx->define("answer", ctx->createNumber(42));
+    ctx->exportBinding(exports, "answer", "answer");
     return ctx->createUndefined();
 }
 
 Value* loaderScope(IContext* ctx, Value* exports) {
     g_seenCurrent = ctx->current();
     g_seenRoot = ctx->root();
-    ctx->defineProperty(exports, "x", ctx->createNumber(1));
+    ctx->define("x", ctx->createNumber(1));
+    ctx->exportBinding(exports, "x", "x");
     return ctx->createUndefined();
 }
 
@@ -90,18 +92,21 @@ Value* loaderFailOnce(IContext* ctx, Value* exports) {
     if (g_calls == 1) {
         return ctx->createException(ctx->createString("boom"));
     }
-    ctx->defineProperty(exports, "ok", ctx->createBoolean(true));
+    ctx->define("ok", ctx->createBoolean(true));
+    ctx->exportBinding(exports, "ok", "ok");
     return ctx->createUndefined();
 }
 
 Value* loaderA(IContext* ctx, Value* exports) {
-    ctx->defineProperty(exports, "a", ctx->createNumber(1));
+    ctx->define("a", ctx->createNumber(1));
+    ctx->exportBinding(exports, "a", "a");
     g_bFromA = ctx->importModule("/b.js");
     return ctx->createUndefined();
 }
 
 Value* loaderB(IContext* ctx, Value* exports) {
-    ctx->defineProperty(exports, "b", ctx->createNumber(2));
+    ctx->define("b", ctx->createNumber(2));
+    ctx->exportBinding(exports, "b", "b");
     g_aFromB = ctx->importModule("/a.js");
     return ctx->createUndefined();
 }
@@ -109,7 +114,8 @@ Value* loaderB(IContext* ctx, Value* exports) {
 // 相对 import：以当前加载模块的 dirname 为基准。
 Value* loaderImportDotSlash(IContext* ctx, Value* exports) {
     g_importTarget = ctx->importModule("./b.js");
-    ctx->defineProperty(exports, "a", ctx->createNumber(1));
+    ctx->define("a", ctx->createNumber(1));
+    ctx->exportBinding(exports, "a", "a");
     return ctx->createUndefined();
 }
 
@@ -134,7 +140,8 @@ Value* loaderImportNormalized(IContext* ctx, Value* /*exports*/) {
 }
 
 Value* loaderEmpty(IContext* ctx, Value* exports) {
-    ctx->defineProperty(exports, "x", ctx->createNumber(1));
+    ctx->define("x", ctx->createNumber(1));
+    ctx->exportBinding(exports, "x", "x");
     return ctx->createUndefined();
 }
 
@@ -323,7 +330,7 @@ TEST(ModuleTest, ImportWithoutLoaderReturnsExports) {
 TEST(ModuleTest, ImportRunsLoaderOnceAndDefinesExports) {
     Fixture f;
     g_calls = 0;
-    f.ctx->setModuleLoader("/a.js", loaderAnswer);
+    f.ctx->setModuleExecutor("/a.js", loaderAnswer);
 
     Value* first = f.ctx->importModule("/a.js");
     Value* second = f.ctx->importModule("/a.js");
@@ -338,7 +345,7 @@ TEST(ModuleTest, LoaderRunsInModuleScope) {
     g_seenCurrent = nullptr;
     g_seenRoot = nullptr;
     ModuleInfo info = f.ctx->getModule("/a.js");
-    f.ctx->setModuleLoader("/a.js", loaderScope);
+    f.ctx->setModuleExecutor("/a.js", loaderScope);
 
     f.ctx->importModule("/a.js");
 
@@ -352,8 +359,8 @@ TEST(ModuleTest, CircularImportReturnsPartialExports) {
     Fixture f;
     g_aFromB = nullptr;
     g_bFromA = nullptr;
-    f.ctx->setModuleLoader("/a.js", loaderA);
-    f.ctx->setModuleLoader("/b.js", loaderB);
+    f.ctx->setModuleExecutor("/a.js", loaderA);
+    f.ctx->setModuleExecutor("/b.js", loaderB);
 
     Value* a = f.ctx->importModule("/a.js");
 
@@ -367,7 +374,7 @@ TEST(ModuleTest, CircularImportReturnsPartialExports) {
 TEST(ModuleTest, LoaderErrorPropagatesAndAllowsRetry) {
     Fixture f;
     g_calls = 0;
-    f.ctx->setModuleLoader("/a.js", loaderFailOnce);
+    f.ctx->setModuleExecutor("/a.js", loaderFailOnce);
 
     Value* failed = f.ctx->importModule("/a.js");
     ASSERT_NE(failed, nullptr);
@@ -382,8 +389,8 @@ TEST(ModuleTest, LoaderErrorPropagatesAndAllowsRetry) {
 TEST(ModuleTest, RelativeImportResolvesAgainstCurrentModule) {
     Fixture f;
     g_importTarget = nullptr;
-    f.ctx->setModuleLoader("/mods/a.js", loaderImportDotSlash);
-    f.ctx->setModuleLoader("/mods/b.js", loaderEmpty);
+    f.ctx->setModuleExecutor("/mods/a.js", loaderImportDotSlash);
+    f.ctx->setModuleExecutor("/mods/b.js", loaderEmpty);
 
     Value* a = f.ctx->importModule("/mods/a.js");
 
@@ -395,8 +402,8 @@ TEST(ModuleTest, RelativeImportResolvesAgainstCurrentModule) {
 TEST(ModuleTest, ParentRelativeImportResolvesAgainstDirname) {
     Fixture f;
     g_importTarget = nullptr;
-    f.ctx->setModuleLoader("/mods/sub/a.js", loaderImportParent);
-    f.ctx->setModuleLoader("/mods/b.js", loaderEmpty);
+    f.ctx->setModuleExecutor("/mods/sub/a.js", loaderImportParent);
+    f.ctx->setModuleExecutor("/mods/b.js", loaderEmpty);
 
     f.ctx->importModule("/mods/sub/a.js");
 
@@ -408,9 +415,9 @@ TEST(ModuleTest, NestedRelativeImportsUseEachModuleDirname) {
     Fixture f;
     g_importTarget = nullptr;
     g_nestedTarget = nullptr;
-    f.ctx->setModuleLoader("/mods/a.js", loaderImportDotSlash);  // ./b.js
-    f.ctx->setModuleLoader("/mods/b.js", loaderImportNested);    // ./c.js
-    f.ctx->setModuleLoader("/mods/c.js", loaderEmpty);
+    f.ctx->setModuleExecutor("/mods/a.js", loaderImportDotSlash);  // ./b.js
+    f.ctx->setModuleExecutor("/mods/b.js", loaderImportNested);    // ./c.js
+    f.ctx->setModuleExecutor("/mods/c.js", loaderEmpty);
 
     f.ctx->importModule("/mods/a.js");
 
@@ -421,8 +428,8 @@ TEST(ModuleTest, NestedRelativeImportsUseEachModuleDirname) {
 TEST(ModuleTest, WindowsDriveRelativeImport) {
     Fixture f;
     g_importTarget = nullptr;
-    f.ctx->setModuleLoader("C:/mods/a.js", loaderImportDotSlash);
-    f.ctx->setModuleLoader("C:/mods/b.js", loaderEmpty);
+    f.ctx->setModuleExecutor("C:/mods/a.js", loaderImportDotSlash);
+    f.ctx->setModuleExecutor("C:/mods/b.js", loaderEmpty);
 
     f.ctx->importModule("C:/mods/a.js");
 
@@ -433,8 +440,8 @@ TEST(ModuleTest, WindowsDriveRelativeImport) {
 TEST(ModuleTest, AbsoluteImportIsNotRebased) {
     Fixture f;
     g_importTarget = nullptr;
-    f.ctx->setModuleLoader("/mods/a.js", loaderImportAbsolute);
-    f.ctx->setModuleLoader("/other/b.js", loaderEmpty);
+    f.ctx->setModuleExecutor("/mods/a.js", loaderImportAbsolute);
+    f.ctx->setModuleExecutor("/other/b.js", loaderEmpty);
 
     f.ctx->importModule("/mods/a.js");
 
@@ -446,8 +453,8 @@ TEST(ModuleTest, AbsoluteImportIsNotRebased) {
 TEST(ModuleTest, RelativeImportNormalizesDotSegments) {
     Fixture f;
     g_importTarget = nullptr;
-    f.ctx->setModuleLoader("/mods/a.js", loaderImportNormalized);
-    f.ctx->setModuleLoader("/mods/b.js", loaderEmpty);
+    f.ctx->setModuleExecutor("/mods/a.js", loaderImportNormalized);
+    f.ctx->setModuleExecutor("/mods/b.js", loaderEmpty);
 
     f.ctx->importModule("/mods/a.js");
 
@@ -458,7 +465,7 @@ TEST(ModuleTest, RelativeImportNormalizesDotSegments) {
 TEST(ModuleTest, SetLoaderCreatesModule) {
     Fixture f;
     EXPECT_FALSE(f.ctx->hasModule("/a.js"));
-    f.ctx->setModuleLoader("/a.js", loaderAnswer);
+    f.ctx->setModuleExecutor("/a.js", loaderAnswer);
     EXPECT_TRUE(f.ctx->hasModule("/a.js"));
 }
 
@@ -483,7 +490,7 @@ TEST(ModuleTest, ExportBindingIsLiveAndNotCloned) {
     Fixture f;
     g_exportedSlot = nullptr;
     g_exportResult = nullptr;
-    f.ctx->setModuleLoader("/live.js", loaderLiveBinding);
+    f.ctx->setModuleExecutor("/live.js", loaderLiveBinding);
 
     Value* ns = f.ctx->importModule("/live.js");
     ASSERT_FALSE(isErrorValue(ns));
@@ -501,7 +508,7 @@ TEST(ModuleTest, LiveBindingSurvivesGc) {
     Fixture f;
     g_exportedSlot = nullptr;
     g_exportResult = nullptr;
-    f.ctx->setModuleLoader("/live.js", loaderLiveBinding);
+    f.ctx->setModuleExecutor("/live.js", loaderLiveBinding);
 
     Value* ns = f.ctx->importModule("/live.js");
     ASSERT_FALSE(isErrorValue(ns));
@@ -516,7 +523,7 @@ TEST(ModuleTest, LiveBindingSurvivesGc) {
 TEST(ModuleTest, ExportBindingRejectsMissingLocal) {
     Fixture f;
     g_exportResult = nullptr;
-    f.ctx->setModuleLoader("/missing.js", loaderExportMissing);
+    f.ctx->setModuleExecutor("/missing.js", loaderExportMissing);
 
     f.ctx->importModule("/missing.js");
 
@@ -527,7 +534,7 @@ TEST(ModuleTest, ExportBindingRejectsMissingLocal) {
 TEST(ModuleTest, ExportBindingRejectsNonNamespaceTarget) {
     Fixture f;
     g_exportResult = nullptr;
-    f.ctx->setModuleLoader("/obj.js", loaderExportToObject);
+    f.ctx->setModuleExecutor("/obj.js", loaderExportToObject);
 
     f.ctx->importModule("/obj.js");
 
@@ -537,21 +544,25 @@ TEST(ModuleTest, ExportBindingRejectsNonNamespaceTarget) {
 
 TEST(ModuleTest, NamespaceRejectsMutation) {
     Fixture f;
-    ModuleInfo info = f.ctx->getModule("/a.js");
+    f.ctx->setModuleExecutor("/a.js", loaderEmpty);
+    Value* exports = f.ctx->importModule("/a.js");
+    ASSERT_FALSE(isErrorValue(exports));
     Value* key = f.ctx->createString("x");
 
-    EXPECT_TRUE(isErrorValue(f.ctx->setProperty(info.exports, key, f.ctx->createNumber(1))));
-    EXPECT_TRUE(isErrorValue(f.ctx->deleteProperty(info.exports, key)));
+    // §10.4.6：导出只读，strict 赋值抛 TypeError；删除/改访问器/改原型返回 false。
+    f.ctx->setFlag("strict");
+    EXPECT_TRUE(isErrorValue(f.ctx->setProperty(exports, key, f.ctx->createNumber(1))));
+    EXPECT_FALSE(neo::core::detail::toBoolean(f.ctx->deleteProperty(exports, key)));
     EXPECT_TRUE(isErrorValue(
-        f.ctx->defineAccessor(info.exports, key, nullptr, nullptr, true, true)));
-    EXPECT_TRUE(isErrorValue(f.ctx->setPrototype(info.exports, f.ctx->createObject())));
+        f.ctx->defineAccessor(exports, key, nullptr, nullptr, true, true)));
+    EXPECT_TRUE(isErrorValue(f.ctx->setPrototype(exports, f.ctx->createObject())));
 }
 
 TEST(ModuleTest, ImportBindingResolvesLiveValue) {
     Fixture f;
     g_importedValue = nullptr;
-    f.ctx->setModuleLoader("/expLive.js", loaderExporterLive);
-    f.ctx->setModuleLoader("/impLive.js", loaderImporterLive);
+    f.ctx->setModuleExecutor("/expLive.js", loaderExporterLive);
+    f.ctx->setModuleExecutor("/impLive.js", loaderImporterLive);
 
     Value* ns = f.ctx->importModule("/expLive.js");
     ASSERT_FALSE(isErrorValue(ns));
@@ -564,8 +575,8 @@ TEST(ModuleTest, ImportBindingIsReadOnly) {
     Fixture f;
     g_importResult = nullptr;
     g_storeResult = nullptr;
-    f.ctx->setModuleLoader("/expStatic.js", loaderExporterStatic);
-    f.ctx->setModuleLoader("/impReadOnly.js", loaderImporterReadOnly);
+    f.ctx->setModuleExecutor("/expStatic.js", loaderExporterStatic);
+    f.ctx->setModuleExecutor("/impReadOnly.js", loaderImporterReadOnly);
 
     f.ctx->importModule("/impReadOnly.js");
 
@@ -578,8 +589,8 @@ TEST(ModuleTest, ImportBindingIsReadOnly) {
 TEST(ModuleTest, ImportBindingSeesLateExport) {
     Fixture f;
     g_importResult = nullptr;
-    f.ctx->setModuleLoader("/expLate.js", loaderExporterLate);
-    f.ctx->setModuleLoader("/impLate.js", loaderImporterLate);
+    f.ctx->setModuleExecutor("/expLate.js", loaderExporterLate);
+    f.ctx->setModuleExecutor("/impLate.js", loaderImporterLate);
 
     f.ctx->importModule("/expLate.js");
 
@@ -594,8 +605,8 @@ TEST(ModuleTest, ImportBindingSeesLateExport) {
 TEST(ModuleTest, ImportBindingSurvivesGc) {
     Fixture f;
     g_importedValue = nullptr;
-    f.ctx->setModuleLoader("/expLive.js", loaderExporterLive);
-    f.ctx->setModuleLoader("/impLive.js", loaderImporterLive);
+    f.ctx->setModuleExecutor("/expLive.js", loaderExporterLive);
+    f.ctx->setModuleExecutor("/impLive.js", loaderImporterLive);
 
     f.ctx->importModule("/expLive.js");
     ASSERT_NE(g_importedValue, nullptr);
@@ -609,8 +620,8 @@ TEST(ModuleTest, ImportBindingSurvivesGc) {
 TEST(ModuleTest, ImportBindingRejectsDuplicateDeclaration) {
     Fixture f;
     g_importResult = nullptr;
-    f.ctx->setModuleLoader("/expStatic.js", loaderExporterStatic);
-    f.ctx->setModuleLoader("/impDup.js", loaderDuplicateImport);
+    f.ctx->setModuleExecutor("/expStatic.js", loaderExporterStatic);
+    f.ctx->setModuleExecutor("/impDup.js", loaderDuplicateImport);
 
     f.ctx->importModule("/impDup.js");
 
@@ -621,7 +632,7 @@ TEST(ModuleTest, ImportBindingRejectsDuplicateDeclaration) {
 TEST(ModuleTest, ImportBindingRejectsNonNamespaceTarget) {
     Fixture f;
     g_importResult = nullptr;
-    f.ctx->setModuleLoader("/impObj.js", loaderBindToObject);
+    f.ctx->setModuleExecutor("/impObj.js", loaderBindToObject);
 
     f.ctx->importModule("/impObj.js");
 
@@ -632,8 +643,8 @@ TEST(ModuleTest, ImportBindingRejectsNonNamespaceTarget) {
 TEST(ModuleTest, ClosureCapturesImportBindingForLateExport) {
     Fixture f;
     g_closure = nullptr;
-    f.ctx->setModuleLoader("/expClosureLate.js", loaderExporterClosureLate);
-    f.ctx->setModuleLoader("/impClosureLate.js", loaderImporterClosureLate);
+    f.ctx->setModuleExecutor("/expClosureLate.js", loaderExporterClosureLate);
+    f.ctx->setModuleExecutor("/impClosureLate.js", loaderImporterClosureLate);
 
     f.ctx->importModule("/expClosureLate.js");
     // P4：g_closure 是测试 C++ 全局持有的匿名函数，跨 GC 须显式 pin。
@@ -652,8 +663,8 @@ TEST(ModuleTest, ClosureCapturesImportBindingForLateExport) {
 TEST(ModuleTest, ReexportAliasesSourceSlotForLateExport) {
     Fixture f;
     g_exportResult = nullptr;
-    f.ctx->setModuleLoader("/srcLate.js", loaderSrcLate);
-    f.ctx->setModuleLoader("/reexporter.js", loaderReexporter);
+    f.ctx->setModuleExecutor("/srcLate.js", loaderSrcLate);
+    f.ctx->setModuleExecutor("/reexporter.js", loaderReexporter);
 
     f.ctx->importModule("/srcLate.js");
     f.ctx->gc()->collect();
@@ -762,8 +773,8 @@ TEST(ModuleTest, ReexportAliasesSourceSlot) {
 TEST(ModuleTest, ReexportNameIsEnumerable) {
     Fixture f;
     g_exportResult = nullptr;
-    f.ctx->setModuleLoader("/srcLate.js", loaderSrcLate);
-    f.ctx->setModuleLoader("/reexporter.js", loaderReexporter);
+    f.ctx->setModuleExecutor("/srcLate.js", loaderSrcLate);
+    f.ctx->setModuleExecutor("/reexporter.js", loaderReexporter);
 
     f.ctx->importModule("/srcLate.js");
 

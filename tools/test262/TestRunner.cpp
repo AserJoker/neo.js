@@ -218,6 +218,65 @@ Value* evalScriptNative(IContext* ctx, Value* /*self*/, size_t argc,
     return ctx->createUndefined();
 }
 
+// 宿主模块加载（ADR-069）：按已解析 id 读取 FIXTURE 文件并按 Module 目标编译。
+Value* moduleLoaderNative(IContext* ctx, std::string_view id, void* userData) {
+    auto* host = static_cast<HostState*>(userData);
+    const std::string idText(id);
+    if (host == nullptr) {
+        return ctx->createErrorException(neo::core::ErrorKind::TypeError,
+                                         "module loader has no host state");
+    }
+    const std::filesystem::path path =
+        std::filesystem::path(host->test262Root) / "test" /
+        std::filesystem::path(idText);
+    std::error_code ec;
+    if (!std::filesystem::exists(path, ec)) {
+        return ctx->createErrorException(
+            neo::core::ErrorKind::TypeError,
+            "Failed to resolve module specifier '" + idText + "'");
+    }
+    const std::string source = readFile(path);
+
+    neo::frontend::Parser parser(
+        source, neo::frontend::ParserOptions{neo::frontend::SourceType::Module});
+    neo::frontend::ParseResult parsed = parser.parseProgram();
+    if (!parsed.ok()) {
+        std::string message = "module parse error";
+        if (!parsed.errors.empty()) message = parsed.errors.front().message;
+        return ctx->createErrorException(neo::core::ErrorKind::SyntaxError,
+                                         message);
+    }
+    neo::sema::SemaResult sema = neo::sema::runSema(*parsed.program);
+    if (!sema.ok()) {
+        std::string message = "module sema error";
+        if (!sema.errors.empty()) message = sema.errors.front().message;
+        return ctx->createErrorException(neo::core::ErrorKind::SyntaxError,
+                                         message);
+    }
+    neo::compiler::Compiler compiler(
+        static_cast<const neo::frontend::Program&>(*parsed.program), sema,
+        neo::compiler::CompilerOptions{idText});
+    neo::compiler::CompileResult compiled = compiler.compile();
+    if (!compiled.ok()) {
+        std::string message = "module compile error";
+        if (!compiled.errors.empty()) message = compiled.errors.front().message;
+        return ctx->createErrorException(neo::core::ErrorKind::SyntaxError,
+                                         message);
+    }
+
+    neo::core::ModuleCompilation compilation;
+    compilation.code = std::move(compiled.code);
+    compilation.declarePc = compiled.declarePc;
+    compilation.instantiatePc = compiled.instantiatePc;
+    compilation.evaluatePc = compiled.evaluatePc;
+    compilation.imports = std::move(compiled.imports);
+    compilation.exports = std::move(compiled.exports);
+    if (!ctx->setModuleCompilation(id, std::move(compilation))) {
+        return ctx->oomValue();
+    }
+    return nullptr;
+}
+
 Value* gcNative(IContext* ctx, Value* /*self*/, size_t /*argc*/,
                 Value* /*argv*/[]) {
     ctx->gc()->collect();
@@ -497,6 +556,7 @@ bool runVariant(const RunnerOptions& options, const std::string& absPath,
     host.timeoutMs = timeoutMs;
     host.verbose = options.verbose;
     g_host = &host;
+    ctx->setModuleLoader(moduleLoaderNative, &host);
 
     if (!installHost(ctx.get())) {
         g_host = nullptr;
@@ -600,6 +660,9 @@ bool runVariant(const RunnerOptions& options, const std::string& absPath,
             result.reason = outcome.message;
         } else if (outcome.phase == Phase::Runtime) {
             result.reason = "uncaught " + outcome.name;
+            if (!outcome.message.empty()) {
+                result.reason += ": " + outcome.message;
+            }
         } else {
             result.reason = "compile error: " + outcome.message;
         }

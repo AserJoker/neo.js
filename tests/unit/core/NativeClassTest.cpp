@@ -298,7 +298,7 @@ TEST(NativeClassTest, NativeClassExportedThroughModuleLoader) {
     IContext* ctx = f.ctx.get();
 
     g_exportedClass = nullptr;
-    ctx->setModuleLoader("/lib/geometry.js", loaderGeometry);
+    ctx->setModuleExecutor("/lib/geometry.js", loaderGeometry);
     Value* ns = ctx->importModule("/lib/geometry.js");
     ASSERT_EQ(ns->type()->kind(), TypeKind::ModuleNamespace);
 
