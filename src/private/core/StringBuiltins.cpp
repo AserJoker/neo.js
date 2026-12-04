@@ -701,6 +701,88 @@ Value* stringToWellFormed(IContext* ctx, Value* self, size_t, Value*[]) {
     return ctx->createString(fromUtf16(units));
 }
 
+// —— Annex B.2.3 String.prototype HTML 方法 ——
+// 统一形式：ToString(this) 后包一层标签；带属性的方法再 ToString(参数)。
+Value* htmlWrap(IContext* ctx, Value* self, const char* method,
+                const char* open, const char* close) {
+    Value* str = requireStringThis(ctx, self, method);
+    if (detail::isErrorValue(str)) return str;
+    std::string out = open;
+    out += stringValue(str);
+    out += close;
+    return ctx->createString(out);
+}
+
+Value* htmlAttr(IContext* ctx, Value* self, size_t argc, Value* argv[],
+                const char* method, const char* tag, const char* attr) {
+    Value* str = requireStringThis(ctx, self, method);
+    if (detail::isErrorValue(str)) return str;
+    PinGuard pinStr(str);
+    Value* attrValue =
+        detail::toStringValue(ctx, argOrUndefined(ctx, argc, argv, 0));
+    if (detail::isErrorValue(attrValue)) return attrValue;
+    std::string out = "<";
+    out += tag;
+    out += " ";
+    out += attr;
+    out += "=\"";
+    // Annex B 只转义双引号（`"` → `&quot;`），其余字符原样输出。
+    for (char ch : stringValue(attrValue)) {
+        if (ch == '"') {
+            out += "&quot;";
+        } else {
+            out.push_back(ch);
+        }
+    }
+    out += "\">";
+    out += stringValue(str);
+    out += "</";
+    out += tag;
+    out += ">";
+    return ctx->createString(out);
+}
+
+Value* stringAnchor(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
+    return htmlAttr(ctx, self, argc, argv, "anchor", "a", "name");
+}
+Value* stringLink(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
+    return htmlAttr(ctx, self, argc, argv, "link", "a", "href");
+}
+Value* stringFontcolor(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
+    return htmlAttr(ctx, self, argc, argv, "fontcolor", "font", "color");
+}
+Value* stringFontsize(IContext* ctx, Value* self, size_t argc, Value* argv[]) {
+    return htmlAttr(ctx, self, argc, argv, "fontsize", "font", "size");
+}
+
+Value* stringBig(IContext* ctx, Value* self, size_t, Value*[]) {
+    return htmlWrap(ctx, self, "big", "<big>", "</big>");
+}
+Value* stringBlink(IContext* ctx, Value* self, size_t, Value*[]) {
+    return htmlWrap(ctx, self, "blink", "<blink>", "</blink>");
+}
+Value* stringBold(IContext* ctx, Value* self, size_t, Value*[]) {
+    return htmlWrap(ctx, self, "bold", "<b>", "</b>");
+}
+Value* stringFixed(IContext* ctx, Value* self, size_t, Value*[]) {
+    return htmlWrap(ctx, self, "fixed", "<tt>", "</tt>");
+}
+Value* stringItalics(IContext* ctx, Value* self, size_t, Value*[]) {
+    return htmlWrap(ctx, self, "italics", "<i>", "</i>");
+}
+Value* stringSmall(IContext* ctx, Value* self, size_t, Value*[]) {
+    return htmlWrap(ctx, self, "small", "<small>", "</small>");
+}
+Value* stringStrike(IContext* ctx, Value* self, size_t, Value*[]) {
+    return htmlWrap(ctx, self, "strike", "<strike>", "</strike>");
+}
+Value* stringSub(IContext* ctx, Value* self, size_t, Value*[]) {
+    return htmlWrap(ctx, self, "sub", "<sub>", "</sub>");
+}
+Value* stringSup(IContext* ctx, Value* self, size_t, Value*[]) {
+    return htmlWrap(ctx, self, "sup", "<sup>", "</sup>");
+}
+
 // 定义 prototype 方法（writable/不可枚举/可配置）。
 bool defineMethod(IContext* ctx, Value* target, const char* name, NativeFn fn,
                   size_t minArgc, int lengthOverride) {
@@ -750,6 +832,34 @@ bool registerStringBuiltins(IContext* ctx, Value* ctor, Value* proto) {
     if (!defineMethod(ctx, proto, "trim", stringTrim, 0, 0)) return false;
     if (!defineMethod(ctx, proto, "trimStart", stringTrimStart, 0, 0)) return false;
     if (!defineMethod(ctx, proto, "trimEnd", stringTrimEnd, 0, 0)) return false;
+    // Annex B.2.2.13/14：trimLeft/trimRight 与 trimStart/trimEnd 是同一函数对象。
+    Value* trimStartFn = ctx->getProperty(proto, "trimStart");
+    if (detail::isErrorValue(trimStartFn)) return false;
+    if (ctx->defineProperty(proto, "trimLeft", trimStartFn, true, false, true)
+            ->type()->kind() == TypeKind::Exception) {
+        return false;
+    }
+    Value* trimEndFn = ctx->getProperty(proto, "trimEnd");
+    if (detail::isErrorValue(trimEndFn)) return false;
+    if (ctx->defineProperty(proto, "trimRight", trimEndFn, true, false, true)
+            ->type()->kind() == TypeKind::Exception) {
+        return false;
+    }
+
+    // Annex B.2.3：HTML 包装方法。
+    if (!defineMethod(ctx, proto, "anchor", stringAnchor, 0, 1)) return false;
+    if (!defineMethod(ctx, proto, "big", stringBig, 0, 0)) return false;
+    if (!defineMethod(ctx, proto, "blink", stringBlink, 0, 0)) return false;
+    if (!defineMethod(ctx, proto, "bold", stringBold, 0, 0)) return false;
+    if (!defineMethod(ctx, proto, "fixed", stringFixed, 0, 0)) return false;
+    if (!defineMethod(ctx, proto, "fontcolor", stringFontcolor, 0, 1)) return false;
+    if (!defineMethod(ctx, proto, "fontsize", stringFontsize, 0, 1)) return false;
+    if (!defineMethod(ctx, proto, "italics", stringItalics, 0, 0)) return false;
+    if (!defineMethod(ctx, proto, "link", stringLink, 0, 1)) return false;
+    if (!defineMethod(ctx, proto, "small", stringSmall, 0, 0)) return false;
+    if (!defineMethod(ctx, proto, "strike", stringStrike, 0, 0)) return false;
+    if (!defineMethod(ctx, proto, "sub", stringSub, 0, 0)) return false;
+    if (!defineMethod(ctx, proto, "sup", stringSup, 0, 0)) return false;
     if (!defineMethod(ctx, proto, "padStart", stringPadStart, 0, 1)) return false;
     if (!defineMethod(ctx, proto, "padEnd", stringPadEnd, 0, 1)) return false;
     if (!defineMethod(ctx, proto, "normalize", stringNormalize, 0, 0))

@@ -394,6 +394,129 @@ bool defineGlobalFunction(IContext* ctx, const char* name, NativeFn fn,
     return true;
 }
 
+// —— Annex B.2.1 escape / unescape ——
+
+std::vector<uint16_t> toUtf16Units(std::string_view s) {
+    std::vector<uint16_t> out;
+    size_t i = 0;
+    while (i < s.size()) {
+        size_t j = i;
+        uint32_t cp = 0;
+        if (!unicode::decodeCodePoint(s, j, cp)) {
+            out.push_back(static_cast<uint16_t>(static_cast<unsigned char>(s[i])));
+            ++i;
+            continue;
+        }
+        if (cp > 0xFFFF) {
+            const uint32_t v = cp - 0x10000;
+            out.push_back(static_cast<uint16_t>(0xD800 + (v >> 10)));
+            out.push_back(static_cast<uint16_t>(0xDC00 + (v & 0x3FF)));
+        } else {
+            out.push_back(static_cast<uint16_t>(cp));
+        }
+        i = j;
+    }
+    return out;
+}
+
+std::string unitsToUtf8(const std::vector<uint16_t>& units) {
+    std::string out;
+    for (size_t i = 0; i < units.size(); ++i) {
+        const uint32_t u = units[i];
+        if (u >= 0xD800 && u <= 0xDBFF && i + 1 < units.size() &&
+            units[i + 1] >= 0xDC00 && units[i + 1] <= 0xDFFF) {
+            unicode::encodeCodePoint(
+                unicode::combineSurrogates(u, units[i + 1]), out);
+            ++i;
+        } else {
+            unicode::encodeCodePoint(u, out);
+        }
+    }
+    return out;
+}
+
+int hexDigit(uint16_t u) {
+    if (u >= '0' && u <= '9') return static_cast<int>(u - '0');
+    if (u >= 'A' && u <= 'F') return static_cast<int>(u - 'A') + 10;
+    if (u >= 'a' && u <= 'f') return static_cast<int>(u - 'a') + 10;
+    return -1;
+}
+
+bool isEscapeLiteral(uint16_t u) {
+    return (u >= 'A' && u <= 'Z') || (u >= 'a' && u <= 'z') ||
+           (u >= '0' && u <= '9') || u == '@' || u == '*' || u == '_' ||
+           u == '+' || u == '-' || u == '.' || u == '/';
+}
+
+void appendHex(std::string& out, uint32_t value, int digits) {
+    static const char kHex[] = "0123456789ABCDEF";
+    for (int shift = (digits - 1) * 4; shift >= 0; shift -= 4) {
+        out.push_back(kHex[(value >> shift) & 0xF]);
+    }
+}
+
+Value* globalEscape(IContext* ctx, Value*, size_t argc, Value* argv[]) {
+    Value* str = detail::toStringValue(
+        ctx, argc > 0 ? argv[0] : ctx->createUndefined());
+    if (detail::isErrorValue(str)) return str;
+    PinGuard pinStr(str);
+    const std::vector<uint16_t> units =
+        toUtf16Units(static_cast<StringData*>(str->data())->value);
+    std::string out;
+    out.reserve(units.size());
+    for (uint16_t u : units) {
+        if (isEscapeLiteral(u)) {
+            out.push_back(static_cast<char>(u));
+        } else if (u < 256) {
+            out.push_back('%');
+            appendHex(out, u, 2);
+        } else {
+            out += "%u";
+            appendHex(out, u, 4);
+        }
+    }
+    return ctx->createString(out);
+}
+
+Value* globalUnescape(IContext* ctx, Value*, size_t argc, Value* argv[]) {
+    Value* str = detail::toStringValue(
+        ctx, argc > 0 ? argv[0] : ctx->createUndefined());
+    if (detail::isErrorValue(str)) return str;
+    PinGuard pinStr(str);
+    const std::vector<uint16_t> units =
+        toUtf16Units(static_cast<StringData*>(str->data())->value);
+    std::vector<uint16_t> out;
+    out.reserve(units.size());
+    for (size_t i = 0; i < units.size();) {
+        if (units[i] == '%') {
+            if (i + 5 < units.size() && units[i + 1] == 'u') {
+                const int h0 = hexDigit(units[i + 2]);
+                const int h1 = hexDigit(units[i + 3]);
+                const int h2 = hexDigit(units[i + 4]);
+                const int h3 = hexDigit(units[i + 5]);
+                if (h0 >= 0 && h1 >= 0 && h2 >= 0 && h3 >= 0) {
+                    out.push_back(static_cast<uint16_t>((h0 << 12) | (h1 << 8) |
+                                                        (h2 << 4) | h3));
+                    i += 6;
+                    continue;
+                }
+            }
+            if (i + 2 < units.size()) {
+                const int h0 = hexDigit(units[i + 1]);
+                const int h1 = hexDigit(units[i + 2]);
+                if (h0 >= 0 && h1 >= 0) {
+                    out.push_back(static_cast<uint16_t>((h0 << 4) | h1));
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push_back(units[i]);
+        ++i;
+    }
+    return ctx->createString(unitsToUtf8(out));
+}
+
 }  // namespace
 
 bool registerGlobalFunctionBuiltins(IContext* ctx) {
@@ -407,6 +530,9 @@ bool registerGlobalFunctionBuiltins(IContext* ctx) {
     if (!defineGlobalFunction(ctx, "decodeURI", globalDecodeUri, 0, 1)) return false;
     if (!defineGlobalFunction(ctx, "decodeURIComponent", globalDecodeUriComponent, 0, 1))
         return false;
+    // Annex B.2.1：escape/unescape（length 均为 1）。
+    if (!defineGlobalFunction(ctx, "escape", globalEscape, 0, 1)) return false;
+    if (!defineGlobalFunction(ctx, "unescape", globalUnescape, 0, 1)) return false;
     return true;
 }
 
