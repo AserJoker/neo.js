@@ -3,7 +3,7 @@
 // 设计要点：
 //   - 11 种元素类型共用 TypeKind::TypedArray 与 %TypedArray.prototype%，
 //     各构造函数有自己的原型对象（[[Prototype]] = %TypedArray.prototype%），
-//     提供 BYTES_PER_ELEMENT 与 @@toStringTag；
+//     提供 BYTES_PER_ELEMENT；@@toStringTag 由 %TypedArray%.prototype% 继承；
 //   - 元素读写统一走 types/TypedArray.cpp 的 typedArrayReadElement /
 //     typedArrayWriteElement（含整数取模、Uint8Clamped 舍入、BigInt 校验）；
 //   - 迭代器复用 createArrayIterator（按 length + 索引 live 读取）；
@@ -296,6 +296,11 @@ Value* typedArrayConstruct(IContext* ctx, TypedArrayKind kind, size_t argc,
         size_t offset = 0;
         if (argc > 1 && !isUndefined(argv[1])) {
             if (Value* err = toIndex(ctx, argv[1], offset)) return err;
+            // ToIndex 可触发用户 valueOf 分离缓冲区（§23.2.4.5 步骤 9）。
+            if (buffer->detached) {
+                return detail::typeError(ctx,
+                                         "Cannot construct on a detached ArrayBuffer");
+            }
         }
         if (offset % elemSize != 0) {
             return detail::rangeError(ctx, "Start offset is not a multiple of element size");
@@ -304,12 +309,24 @@ Value* typedArrayConstruct(IContext* ctx, TypedArrayKind kind, size_t argc,
         if (offset > bufferLength) {
             return detail::rangeError(ctx, "Start offset is outside the bounds of the buffer");
         }
-        size_t length = (bufferLength - offset) / elemSize;
+        const size_t remaining = bufferLength - offset;
+        size_t length = 0;
         if (argc > 2 && !isUndefined(argv[2])) {
             if (Value* err = toIndex(ctx, argv[2], length)) return err;
+            if (buffer->detached) {
+                return detail::typeError(ctx,
+                                         "Cannot construct on a detached ArrayBuffer");
+            }
             if (offset + length * elemSize > bufferLength) {
                 return detail::rangeError(ctx, "Invalid typed array length");
             }
+        } else {
+            // 未给 length：缓冲区剩余字节须为元素大小整数倍（步骤 13）。
+            if (remaining % elemSize != 0) {
+                return detail::rangeError(
+                    ctx, "Buffer size is not a multiple of element size");
+            }
+            length = remaining / elemSize;
         }
         return ctx->createTypedArray(first, offset, length, kind);
     }
@@ -341,6 +358,11 @@ Value* typedArrayConstruct(IContext* ctx, TypedArrayKind kind, size_t argc,
             std::vector<Value*> items;
             if (Value* err = detail::iterableToList(ctx, first, items)) return err;
             return fromElements(ctx, kind, items);
+        }
+        // GetMethod：@@iterator 为 null/undefined 视为不存在，其余不可调用 → TypeError。
+        if (!isUndefined(iterFn) &&
+            iterFn->type()->kind() != TypeKind::Null) {
+            return detail::typeError(ctx, "Symbol.iterator is not a function");
         }
         // 类数组：LengthOfArrayLike 只读一次；先分配（可能 RangeError），
         // 再逐元素 Get/Set（§23.2.4.4 步骤 5-7）。先分配可避免对超大
@@ -1364,13 +1386,6 @@ Value* typedArraySpeciesGet(IContext* /*ctx*/, Value* self, size_t /*argc*/,
     return self;
 }
 
-bool defineTag(IContext* ctx, Value* target, const char* tag) {
-    return ctx->defineProperty(target,
-                               ctx->getWellKnownSymbol(WellKnownSymbol::ToStringTag),
-                               ctx->createString(tag), false, false, true)
-               ->type()->kind() != TypeKind::Exception;
-}
-
 bool defineNumber(IContext* ctx, Value* target, const char* name, double value,
                   bool writable) {
     return ctx->defineProperty(target, name, ctx->createNumber(value), writable, false,
@@ -1382,9 +1397,17 @@ bool defineNumber(IContext* ctx, Value* target, const char* name, double value,
 // [[Prototype]] 指向 %TypedArray%（from/of 由此继承），并注册到 global。
 bool registerCtor(IContext* ctx, const KindInfo& info, NativeFn construct,
                   Value* proto, Value* taCtor) {
+    // 各 TypedArray 构造函数的 length 为 3（§23.2.5 表 68）。minArgc 是调用
+    // 最小实参数（会被强制校验），不能借它生成长度，故单独重定义 length。
     Value* fn = ctx->createNativeFunction(typedArrayCtorCall, 0);
     if (fn == ctx->oomValue()) return false;
     ctx->setFunctionName(fn, info.name);
+    Value* lengthValue = ctx->createNumber(3);
+    if (lengthValue == ctx->oomValue()) return false;
+    if (ctx->defineProperty(fn, "length", lengthValue, false, false, true)
+            ->type()->kind() == TypeKind::Exception) {
+        return false;
+    }
     ctx->setFunctionConstructor(fn, construct);
     if (ctx->setPrototype(fn, taCtor)->type()->kind() == TypeKind::Exception) {
         return false;
@@ -2039,7 +2062,8 @@ bool registerTypedArrayBuiltins(IContext* ctx) {
                           static_cast<double>(kKinds[i].bytes), false)) {
             return false;
         }
-        if (!defineTag(ctx, protos[i], kKinds[i].name)) return false;
+        // @@toStringTag 只定义在 %TypedArray%.prototype%（getter 按内部槽返回
+        // 具体类型名），各具体原型不设自有属性（§23.2.3.39）。
         if (!registerCtor(ctx, kKinds[i], constructs[i], protos[i], taCtor)) {
             return false;
         }

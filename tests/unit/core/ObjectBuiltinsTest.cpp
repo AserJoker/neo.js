@@ -20,6 +20,7 @@
 #include "core/Scope.h"
 #include "core/Value.h"
 #include "core/types/Boolean.h"
+#include "core/types/Exception.h"
 #include "core/types/PrimitiveWrapper.h"
 #include "core/types/Function.h"
 #include "core/types/Number.h"
@@ -2132,7 +2133,7 @@ TEST(ObjectBuiltinsTest, SealAndFreezeArray) {
     EXPECT_FALSE(boolOf(ctx->getProperty(lenDesc, "writable")));
 }
 
-TEST(ObjectBuiltinsTest, SealTypedArraySucceedsWithoutOwnLength) {
+TEST(ObjectBuiltinsTest, SealTypedArrayWithElementsThrows) {
     auto alloc = createMallocAllocator();
     NullSink sink;
     Console console(&sink);
@@ -2142,19 +2143,40 @@ TEST(ObjectBuiltinsTest, SealTypedArraySucceedsWithoutOwnLength) {
     Value* ta = ctx->createTypedArray(buffer, 0, 4, neo::core::TypedArrayKind::Uint8);
     Value* args[1] = {ta};
 
-    // TypedArray 的 "length" 是原型访问器而非自有属性（§23.2.3.18），
-    // 因此 seal 只遍历整数索引，不应因虚拟 length 无法 define 而失败。
+    ctx->setProperty(ta, "0", ctx->createNumber(1));
+    ctx->setProperty(ta, "1", ctx->createNumber(2));
+
+    // TypedArray 的 "length" 是原型访问器而非自有属性（§23.2.3.18）。
     Value* descArgs[2] = {ta, ctx->createString("length")};
     Value* lenDesc = callObjectStatic(ctx.get(), "getOwnPropertyDescriptor", 2, descArgs);
     EXPECT_EQ(lenDesc->type()->kind(), TypeKind::Undefined);
     EXPECT_DOUBLE_EQ(numOf(ctx->getProperty(ta, "length")), 4.0);
 
+    // 含元素的 TypedArray 的 [[PreventExtensions]] 返回 false（§10.4.5.1），
+    // 故 Object.seal 抛 TypeError（与 V8/Node 一致）。
+    Value* sealResult = callObjectStatic(ctx.get(), "seal", 1, args);
+    ASSERT_EQ(sealResult->type()->kind(), TypeKind::Exception);
+    auto* excData = static_cast<neo::core::ExceptionData*>(sealResult->data());
+    EXPECT_EQ(strOf(ctx->getProperty(excData->child, "name")), "TypeError");
+
+    // seal 失败不应改变元素值。
+    EXPECT_DOUBLE_EQ(numOf(ctx->getProperty(ta, "0")), 1.0);
+    EXPECT_DOUBLE_EQ(numOf(ctx->getProperty(ta, "1")), 2.0);
+}
+
+TEST(ObjectBuiltinsTest, SealEmptyTypedArraySucceeds) {
+    auto alloc = createMallocAllocator();
+    NullSink sink;
+    Console console(&sink);
+    auto ctx = createContext(alloc.get(), &console);
+
+    Value* buffer = ctx->createArrayBuffer(0);
+    Value* ta = ctx->createTypedArray(buffer, 0, 0, neo::core::TypedArrayKind::Uint8);
+    Value* args[1] = {ta};
+
+    // 空 TypedArray 的 [[PreventExtensions]] 成功（§10.4.5.1），seal 原样返回。
     EXPECT_EQ(callObjectStatic(ctx.get(), "seal", 1, args), ta);
     EXPECT_TRUE(boolOf(callObjectStatic(ctx.get(), "isSealed", 1, args)));
-    // 元素恒可写，故 seal 后仍非 frozen。
-    EXPECT_FALSE(boolOf(callObjectStatic(ctx.get(), "isFrozen", 1, args)));
-    ctx->setProperty(ta, "0", ctx->createNumber(7));
-    EXPECT_DOUBLE_EQ(numOf(ctx->getProperty(ta, "0")), 7.0);
 }
 
 TEST(ObjectBuiltinsTest, SealAndFreezeProxyForwardToTarget) {

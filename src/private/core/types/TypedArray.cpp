@@ -41,6 +41,15 @@ bool canonicalNumericIndex(IContext* ctx, const std::string& name, double& out) 
     return true;
 }
 
+// IsValidIntegerIndex（§10.4.5.2）：分离缓冲区、非整数、-0、负值、越界均无效。
+bool isValidIntegerIndex(TypedArrayData* d, double numeric) {
+    ArrayBufferData* buffer = asArrayBuffer(d->buffer);
+    if (buffer == nullptr || buffer->detached) return false;
+    if (!std::isfinite(numeric) || std::trunc(numeric) != numeric) return false;
+    if (std::signbit(numeric)) return false;  // -0
+    return numeric >= 0.0 && numeric < static_cast<double>(d->length);
+}
+
 uint64_t readRaw(const uint8_t* bytes, size_t index, size_t size) {
     uint64_t value = 0;
     for (size_t i = 0; i < size; ++i) {
@@ -281,8 +290,107 @@ Value* TypedArrayType::indexedElement(IContext* ctx, Value* self,
 }
 
 bool TypedArrayType::indexedWritable(Value* /*self*/) const { return true; }
-bool TypedArrayType::indexedConfigurable(Value* /*self*/) const { return false; }
+bool TypedArrayType::indexedConfigurable(Value* /*self*/) const { return true; }
 bool TypedArrayType::indexedLengthWritable(Value* /*self*/) const { return false; }
+
+Value* TypedArrayType::getOwnProperty(IContext* ctx, Value* self,
+                                      const PropertyKey& key, bool& exists,
+                                      Property& out) const {
+    exists = false;
+    TypedArrayData* d = asTypedArray(self);
+    if (d != nullptr && !key.isSymbol) {
+        double numeric = 0;
+        if (canonicalNumericIndex(ctx, key.name, numeric)) {
+            // 分离缓冲区或无效索引：按规范返回 undefined，不回退到普通属性。
+            if (!isValidIntegerIndex(d, numeric)) return nullptr;
+            Value* v = typedArrayReadElement(ctx, d, static_cast<size_t>(numeric));
+            if (v == nullptr) return nullptr;
+            out = Property{v, true, true, true, nullptr, nullptr};
+            exists = true;
+            return nullptr;
+        }
+    }
+    return IType::getOwnProperty(ctx, self, key, exists, out);
+}
+
+Value* TypedArrayType::getProperty(IContext* ctx, Value* self, Value* key) {
+    // VM 的 get_prop 走 getProperty（不经 getWithReceiver）；规范数字索引串
+    // 须在此直接落到元素，否则会沿原型链读到同名属性（§10.4.5.4）。
+    TypedArrayData* d = asTypedArray(self);
+    if (d != nullptr) {
+        PropertyKey pk;
+        if (Value* err = toPropertyKey(ctx, key, pk)) return err;
+        if (!pk.isSymbol) {
+            double numeric = 0;
+            if (canonicalNumericIndex(ctx, pk.name, numeric)) {
+                if (!isValidIntegerIndex(d, numeric)) return ctx->createUndefined();
+                return typedArrayReadElement(ctx, d, static_cast<size_t>(numeric));
+            }
+        }
+    }
+    return ObjectType::getProperty(ctx, self, key);
+}
+
+Value* TypedArrayType::getWithReceiver(IContext* ctx, Value* self,
+                                       const PropertyKey& key, Value* receiver) {
+    TypedArrayData* d = asTypedArray(self);
+    if (d != nullptr && !key.isSymbol) {
+        double numeric = 0;
+        if (canonicalNumericIndex(ctx, key.name, numeric)) {
+            // 规范数字索引串直接在元素上取值，不查原型链（§10.4.5.4）。
+            if (!isValidIntegerIndex(d, numeric)) return ctx->createUndefined();
+            Value* v = typedArrayReadElement(ctx, d, static_cast<size_t>(numeric));
+            return v != nullptr ? v : ctx->createUndefined();
+        }
+    }
+    return IType::getWithReceiver(ctx, self, key, receiver);
+}
+
+Value* TypedArrayType::hasProperty(IContext* ctx, Value* self, Value* key) {
+    TypedArrayData* d = asTypedArray(self);
+    if (d != nullptr) {
+        PropertyKey pk;
+        if (Value* err = toPropertyKey(ctx, key, pk)) return err;
+        if (!pk.isSymbol) {
+            double numeric = 0;
+            if (canonicalNumericIndex(ctx, pk.name, numeric)) {
+                // 有效整数索引才是自有属性，且不查原型链（§10.4.5.3）。
+                return ctx->createBoolean(isValidIntegerIndex(d, numeric));
+            }
+        }
+    }
+    return ObjectType::hasProperty(ctx, self, key);
+}
+
+Value* TypedArrayType::deleteProperty(IContext* ctx, Value* self, Value* key) {
+    TypedArrayData* d = asTypedArray(self);
+    if (d != nullptr) {
+        PropertyKey pk;
+        if (Value* err = toPropertyKey(ctx, key, pk)) return err;
+        if (!pk.isSymbol) {
+            double numeric = 0;
+            if (canonicalNumericIndex(ctx, pk.name, numeric)) {
+                // 有效索引不可删除；无效索引视为已不存在（§10.4.5.6）。
+                return ctx->createBoolean(!isValidIntegerIndex(d, numeric));
+            }
+        }
+    }
+    return ObjectType::deleteProperty(ctx, self, key);
+}
+
+Value* TypedArrayType::setProperty(IContext* ctx, Value* self, Value* key,
+                                   Value* value) {
+    PropertyKey pk;
+    if (Value* err = toPropertyKey(ctx, key, pk)) return err;
+    Value* r = setWithReceiver(ctx, self, pk, value, self);
+    if (detail::isErrorValue(r)) return r;
+    if (!detail::toBoolean(r)) {
+        if (!ctx->hasFlag("strict")) return value;
+        std::string name = pk.isSymbol ? detail::valueToString(key) : pk.name;
+        return detail::typeError(ctx, "Cannot set property '" + name + "'");
+    }
+    return value;
+}
 
 Value* TypedArrayType::setWithReceiver(IContext* ctx, Value* self,
                                        const PropertyKey& key, Value* value,
@@ -293,15 +401,36 @@ Value* TypedArrayType::setWithReceiver(IContext* ctx, Value* self,
     if (d != nullptr && !key.isSymbol) {
         double numeric = 0;
         if (canonicalNumericIndex(ctx, key.name, numeric)) {
-            // 整数索引 exotic [[Set]]：规范数字索引串但非有效整数索引（NaN、
-            // Infinity、小数、-0、越界、已 detach）时直接返回 true，既不写元素
-            // 也不在 receiver 上创建属性（§10.4.5.5）。
-            ArrayBufferData* buffer = asArrayBuffer(d->buffer);
-            const bool valid =
-                buffer != nullptr && !buffer->detached && std::isfinite(numeric) &&
-                std::trunc(numeric) == numeric && !std::signbit(numeric) &&
-                numeric < static_cast<double>(d->length);
-            if (!valid) return ctx->createBoolean(true);
+            // 整数索引 exotic [[Set]]（§10.4.5.5）：
+            //   - receiver 是 O 本身：IntegerIndexedElementSet 先做 ToNumber/
+            //     ToBigInt（即使索引无效也会触发转换副作用），有效才写元素；
+            //   - receiver 不是 O：无效索引静默成功（不转换），有效索引回退
+            //     OrdinarySet，由 receiver 决定是否创建属性。
+            const bool valid = isValidIntegerIndex(d, numeric);
+            // SameValue(O, Receiver)：VM 的 load 会为同一对象产生多个 Value
+            // 快照，指针不同但 data 相同，故按 data 身份比较。
+            const bool sameReceiver =
+                receiver == self ||
+                (receiver != nullptr &&
+                 detail::isObjectKind(receiver->type()->kind()) &&
+                 receiver->data() == self->data());
+            if (!sameReceiver) {
+                if (!valid) return ctx->createBoolean(true);
+            } else {
+                uint64_t raw = 0;
+                if (Value* err = typedArrayValueToRaw(ctx, d->kind, value, raw)) {
+                    return err;
+                }
+                if (!valid) return ctx->createBoolean(true);
+                ArrayBufferData* buffer = asArrayBuffer(d->buffer);
+                if (buffer == nullptr || buffer->detached) {
+                    return ctx->createBoolean(true);
+                }
+                const size_t size = typedArrayElementSize(d->kind);
+                const size_t pos = d->byteOffset + static_cast<size_t>(numeric) * size;
+                writeRaw(buffer->data(), pos, size, raw);
+                return ctx->createBoolean(true);
+            }
         }
     }
     return IType::setWithReceiver(ctx, self, key, value, receiver);
@@ -315,24 +444,58 @@ Value* TypedArrayType::defineProperty(IContext* ctx, Value* self, Value* key,
         PropertyKey pk;
         if (Value* err = toPropertyKey(ctx, key, pk)) return err;
         if (!pk.isSymbol) {
-            uint32_t index = 0;
-            if (parseArrayIndex(pk.name, index)) {
-                if (index >= d->length) return ctx->createBoolean(false);
-                // 整数索引元素不可配置、不可枚举、恒可写（§10.4.5.5）。
-                if (configurable || !enumerable || !writable) {
+            double numeric = 0;
+            if (canonicalNumericIndex(ctx, pk.name, numeric)) {
+                if (!isValidIntegerIndex(d, numeric)) return ctx->createBoolean(false);
+                // 元素属性恒为 {writable:true, enumerable:true, configurable:true}，
+                // 完整描述符收紧任一特性即失败（§10.4.5.5）。
+                if (!writable || !enumerable || !configurable) {
                     return ctx->createBoolean(false);
                 }
-                if (Value* err = typedArrayWriteElement(ctx, d, index, value)) {
+                if (Value* err = typedArrayWriteElement(
+                        ctx, d, static_cast<size_t>(numeric), value)) {
                     return err;
                 }
                 return ctx->createBoolean(true);
             }
-            // "length" 不是整数索引：走 OrdinaryDefineOwnProperty。原型上的
+            // "length" 不是规范数字索引串：走 OrdinaryDefineOwnProperty。原型上的
             // length 访问器可被自有数据属性遮蔽（§10.4.5.1 步骤 5）。
         }
     }
     return ObjectType::defineProperty(ctx, self, key, value, writable, enumerable,
                                       configurable);
+}
+
+Value* TypedArrayType::definePropertyFromDescriptor(IContext* ctx, Value* self,
+                                                    const PropertyKey& key,
+                                                    const PropertyDescriptor& desc) {
+    TypedArrayData* d = asTypedArray(self);
+    if (d != nullptr && !key.isSymbol) {
+        double numeric = 0;
+        if (canonicalNumericIndex(ctx, key.name, numeric)) {
+            // 直接按部分描述符判定，不先读 [[GetOwnProperty]]：分离缓冲区时
+            // 前者返回 false、后者返回 undefined，合并会误判。
+            if (!isValidIntegerIndex(d, numeric)) return ctx->createBoolean(false);
+            if (desc.hasGetter || desc.hasSetter) return ctx->createBoolean(false);
+            if (desc.hasConfigurable && !desc.configurable) {
+                return ctx->createBoolean(false);
+            }
+            if (desc.hasEnumerable && !desc.enumerable) {
+                return ctx->createBoolean(false);
+            }
+            if (desc.hasWritable && !desc.writable) {
+                return ctx->createBoolean(false);
+            }
+            if (desc.hasValue) {
+                if (Value* err = typedArrayWriteElement(
+                        ctx, d, static_cast<size_t>(numeric), desc.value)) {
+                    return err;
+                }
+            }
+            return ctx->createBoolean(true);
+        }
+    }
+    return IType::definePropertyFromDescriptor(ctx, self, key, desc);
 }
 
 // —— 生命周期 ——

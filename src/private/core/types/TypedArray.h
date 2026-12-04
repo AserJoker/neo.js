@@ -36,6 +36,21 @@ public:
     bool indexedConfigurable(Value* self) const override;
     bool indexedLengthWritable(Value* self) const override;
 
+    // —— 整数索引 exotic 内部方法（§10.4.5）——
+    // 规范数字索引串（CanonicalNumericIndexString）与普通属性走两条路：
+    // 前者即使不是有效整数索引，也不能回退到 Ordinary*（否则会读到/创建
+    // 原型链或自有属性表上的同名键，如 "-0"、"1.5"、越界索引）。
+    Value* getOwnProperty(IContext* ctx, Value* self, const PropertyKey& key,
+                          bool& exists, Property& out) const override;
+    Value* getProperty(IContext* ctx, Value* self, Value* key) override;
+    Value* getWithReceiver(IContext* ctx, Value* self, const PropertyKey& key,
+                           Value* receiver) override;
+    Value* hasProperty(IContext* ctx, Value* self, Value* key) override;
+    Value* deleteProperty(IContext* ctx, Value* self, Value* key) override;
+    // VM 的 set_prop 走 setProperty（不经 setWithReceiver）；规范数字索引串
+    // 须在此走整数索引 exotic [[Set]]，否则会沿普通路径创建属性。
+    Value* setProperty(IContext* ctx, Value* self, Value* key, Value* value) override;
+
     // [[Set]]：规范数字索引串但非有效整数索引时静默返回 true（§10.4.5.5），
     // 避免 OrdinarySet 沿原型链在 receiver 上创建属性。
     Value* setWithReceiver(IContext* ctx, Value* self, const PropertyKey& key,
@@ -44,6 +59,11 @@ public:
     Value* defineProperty(IContext* ctx, Value* self, Value* key, Value* value,
                           bool writable, bool enumerable,
                           bool configurable) override;
+    // [[DefineOwnProperty]] 直接按部分描述符判定，不先读 [[GetOwnProperty]]：
+    // 分离缓冲区时前者返回 false，后者返回 undefined，合并会改变结果。
+    Value* definePropertyFromDescriptor(IContext* ctx, Value* self,
+                                        const PropertyKey& key,
+                                        const PropertyDescriptor& desc) override;
 };
 
 class TypedArrayData : public ObjectData {
