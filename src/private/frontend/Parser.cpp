@@ -295,7 +295,9 @@ bool unaryOperator(TokenKind kind, UnaryOperator& op) {
 }  // namespace
 
 Parser::Parser(std::string_view source, ParserOptions options)
-    : lexer_(source, options.sourceType == SourceType::Script),
+    // Annex B.1.3 HTML-like comments 适用于 Script 与 eval 代码（含动态
+    // Function 的合成源码），仅 Module 禁止。
+    : lexer_(source, options.sourceType != SourceType::Module),
       source_(source),
       options_(options) {
     // 程序起始位置是表达式起始位置，`/` 应优先按正则扫描。
