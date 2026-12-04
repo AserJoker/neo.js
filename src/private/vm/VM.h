@@ -23,6 +23,7 @@
 
 #include "core/CallStack.h"
 #include "core/IGCEngine.h"
+#include "core/IImmediateFactory.h"
 #include "core/OperatorKind.h"
 #include "core/Value.h"
 #include "vm/Code.h"
@@ -64,7 +65,9 @@ public:
     neo::core::Value* resume(const VmState& state, neo::core::Value* sent);
 
     // 保存当前执行状态（协程挂起时调用）。
-    VmState snapshot() const;
+    // 栈上的 immediate 会被物化为 tracked：VmState 只持有 GC 可标记的值，
+    // 否则 VM 析构释放栈引用后 VmState 中的 immediate 变成悬垂指针（ADR-068）。
+    VmState snapshot();
     // 恢复执行状态（resume 内部使用）。
     void restore(const VmState& state);
 
@@ -99,23 +102,32 @@ private:
     }
     void releaseBorrowed() {
         for (neo::core::Value* v : borrowed_) {
-            if (v != nullptr) v->pinRefDec();
+            releaseStackRef(v);
         }
         borrowed_.clear();
     }
     // 截断到 depth：被丢弃的栈元素逐个解除栈引用。
     void truncateStack(size_t depth) {
         for (size_t i = depth; i < stack_.size(); ++i) {
-            if (stack_[i] != nullptr) stack_[i]->pinRefDec();
+            releaseStackRef(stack_[i]);
         }
         stack_.resize(depth);
     }
     // 清空栈并解除全部栈引用。
     void releaseStack() {
         for (neo::core::Value* v : stack_) {
-            if (v != nullptr) v->pinRefDec();
+            releaseStackRef(v);
         }
         stack_.clear();
+    }
+    // 解除一个栈引用：immediate 归零即回收（ADR-068），其余只减 pinRef。
+    void releaseStackRef(neo::core::Value* v) {
+        if (v == nullptr) return;
+        if (immediate_ != nullptr) {
+            immediate_->releaseValuePin(v);
+        } else {
+            v->pinRefDec();
+        }
     }
     neo::core::Value* top() const { return stack_.back(); }
 
@@ -131,7 +143,8 @@ private:
     // 回到 try 帧入口：截断操作数栈、回退 label 栈、回退作用域。
     void restoreFrame(const TryFrame& frame);
     // 把 pending 值挂到帧入口作用域，保证 restore/GC 期间存活。
-    void trackRes(TryFrame& frame, neo::core::Value* res);
+    // 返回物化后的值（immediate 会转为 tracked，调用方须使用返回值）。
+    neo::core::Value* trackRes(TryFrame& frame, neo::core::Value* res);
     // res 分派：Exception 找 catch；Interrupt 走 label；其他按返回值消费 finally。
     neo::core::Value* dispatchPending(neo::core::Value* res);
     // 返回值展开：消费 finally，耗尽后返回 value；跳转时返回 nullptr。
@@ -363,8 +376,13 @@ private:
 
     // 执行循环主体（run/resume 共用）。
     neo::core::Value* execute();
+    // 返回值物化（ADR-068）：execute 可能返回栈上的 immediate，须在 VM 析构
+    // 释放栈引用前转为 tracked，否则调用方拿到悬垂指针。
+    neo::core::Value* finishResult(neo::core::Value* result);
 
     neo::core::IContext* ctx_;
+    // immediate 工厂（dynamic_cast 一次并缓存；Context 是唯一实现）。
+    neo::core::IImmediateFactory* immediate_ = nullptr;
     const Code* code_;
     uint32_t pc_ = 0;
     // 当前指令的起始字节偏移：处理函数推进 pc 后，异常位置仍能反查到本条指令。

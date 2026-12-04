@@ -59,9 +59,39 @@ OpcodeProbe& opcodeProbe() {
 
 namespace detail = neo::core::detail;
 
+namespace {
+// VM 临时值引用：语义同 PinGuard，但释放统一走 immediate 工厂。
+// immediate 的 pinRef 归零必须由工厂回收槽位（ADR-068）；直接 pinRefDec
+// 会让值既不在栈上也不在 free-list，形成泄漏。
+class TempValueRef {
+public:
+    TempValueRef(neo::core::IImmediateFactory* factory, neo::core::Value* v)
+        : factory_(factory), value_(v) {
+        if (value_ != nullptr) value_->pinRefInc();
+    }
+    ~TempValueRef() { release(); }
+    TempValueRef(const TempValueRef&) = delete;
+    TempValueRef& operator=(const TempValueRef&) = delete;
+
+    neo::core::Value* get() const { return value_; }
+
+private:
+    void release() {
+        if (value_ != nullptr) {
+            factory_->releaseValuePin(value_);
+            value_ = nullptr;
+        }
+    }
+
+    neo::core::IImmediateFactory* factory_;
+    neo::core::Value* value_;
+};
+}  // namespace
+
 using neo::core::BinaryOperator;
 using neo::core::ErrorKind;
 using neo::core::IContext;
+using neo::core::IImmediateFactory;
 using neo::core::Scope;
 using neo::core::SourcePosition;
 using neo::core::TypeKind;
@@ -298,9 +328,12 @@ const char* opCodeName(OpCode op) {
 
 VM::VM(IContext* ctx, const Code* code)
     : ctx_(ctx),
+      immediate_(dynamic_cast<IImmediateFactory*>(ctx)),
       code_(code),
       entryScope_(ctx->current()),
-      rootScope_(ctx->root()) {}
+      rootScope_(ctx->root()) {
+    assert(immediate_ != nullptr && "IContext must implement IImmediateFactory");
+}
 
 VM::~VM() {
 #ifndef NDEBUG
@@ -329,7 +362,7 @@ void VM::auditStack(const char* where) const {
         if (v == nullptr) continue;
         assert(!v->dead() && "VM stack holds dead value");
         assert(v->pinRef() > 0 && "VM stack value missing its stack ref");
-        if (!v->gcOwned() && v->data() != nullptr) {
+        if (!v->gcOwned() && !v->immediate() && v->data() != nullptr) {
             StackChildCounter counter;
             v->data()->enumerateChildren(&counter);
             assert(counter.count == 0 &&
@@ -345,7 +378,7 @@ void VM::auditDiscarded(size_t from, const char* where) const {
         assert(v != nullptr && "VM is discarding a null stack value");
         if (v == nullptr) continue;
         assert(v->pinRef() > 0 && "VM is discarding a value without its stack ref");
-        assert(v->gcOwned() &&
+        assert((v->gcOwned() || v->immediate()) &&
                "VM is discarding a native-owned stack value (freeUnowned first)");
     }
 }
@@ -578,8 +611,11 @@ void VM::restoreFrame(const TryFrame& frame) {
     }
 }
 
-void VM::trackRes(TryFrame& frame, Value* res) {
-    if (res != nullptr && frame.scope != nullptr) frame.scope->add(res);
+Value* VM::trackRes(TryFrame& frame, Value* res) {
+    if (res == nullptr) return res;
+    res = immediate_->materialize(res);
+    if (frame.scope != nullptr) frame.scope->add(res);
+    return res;
 }
 
 Value* VM::unwindReturn(Value* value) {
@@ -590,8 +626,8 @@ Value* VM::unwindReturn(Value* value) {
             frame.finallyStart = 0;
             // 进入 finally 后不得再回到同一 try 的 catch。
             frame.catchStart = 0;
+            value = trackRes(frame, value);
             frame.res = value;
-            trackRes(frame, value);
             restoreFrame(frame);
             pc_ = finallyPc;
             return nullptr;
@@ -719,10 +755,31 @@ Value* VM::handleFinallyEnd() {
     return dispatchPending(res);
 }
 
-VmState VM::snapshot() const {
+VmState VM::snapshot() {
     VmState state;
     state.pc = pc_;
-    state.stack = stack_;
+    // 栈上的 immediate 不能被 VmState 直接持有：VM 析构会释放其栈引用，
+    // 而 VmState 只靠 GC 标记存活。物化为 tracked 副本，并临时 pin 住，
+    // 避免构建期间（createValueRaw 可能触发 GC）副本被回收。
+    state.stack.reserve(stack_.size());
+    std::vector<Value*> materialized;
+    for (Value* v : stack_) {
+        if (v != nullptr && v->immediate()) {
+            Value* copy = immediate_->materialize(v);
+            if (copy == nullptr || copy == ctx_->oomValue()) {
+                // OOM：保留原 immediate 并额外 pin，宁可泄漏也不能悬垂。
+                v->pinRefInc();
+                state.stack.push_back(v);
+                continue;
+            }
+            copy->pinRefInc();
+            materialized.push_back(copy);
+            state.stack.push_back(copy);
+        } else {
+            state.stack.push_back(v);
+        }
+    }
+    for (Value* copy : materialized) copy->pinRefDec();
     state.labelStack = labelStack_;
     state.tryStack = tryStack_;
     state.entryScope = entryScope_;
@@ -782,7 +839,7 @@ Value* VM::resume(const VmState& state, Value* sent) {
             clearDelegate();
             Value* pending = dispatchException(asInterrupt(sent)->value);
             if (pending != nullptr) return pending;
-            return execute();
+            return finishResult(execute());
         }
         Value* resolved = sent != nullptr ? sent : ctx_->createUndefined();
         Value* pending = nullptr;
@@ -803,7 +860,7 @@ Value* VM::resume(const VmState& state, Value* sent) {
                 return pending;
             }
         }
-        return execute();
+        return finishResult(execute());
     }
     if (delegateIterator_ != nullptr && !skipDelegate) {
         Value* pending = delegateStep(sent);
@@ -817,7 +874,7 @@ Value* VM::resume(const VmState& state, Value* sent) {
                 return pending;
             }
         }
-        return execute();
+        return finishResult(execute());
     }
     if (sent != nullptr && detail::isInterruptValue(sent)) {
         auto* data = neo::core::asInterrupt(sent);
@@ -833,7 +890,14 @@ Value* VM::resume(const VmState& state, Value* sent) {
     } else {
         push(sent != nullptr ? sent : ctx_->createUndefined());
     }
-    return execute();
+    return finishResult(execute());
+}
+
+Value* VM::finishResult(Value* result) {
+    if (result != nullptr && result->immediate() && immediate_ != nullptr) {
+        return immediate_->materialize(result);
+    }
+    return result;
 }
 
 Value* VM::run(uint32_t entryPc) {
@@ -855,7 +919,7 @@ Value* VM::run(uint32_t entryPc) {
     }
     pc_ = entryPc;
     instructionPc_ = entryPc;
-    Value* result = execute();
+    Value* result = finishResult(execute());
     // 异常路径可能遗留未弹出的块级作用域：先回到脚本作用域再弹出。
     if (scriptScope != nullptr) {
         while (ctx_->current() != nullptr && ctx_->current() != scriptScope) {
@@ -1016,7 +1080,7 @@ Value* VM::opPushNumber() {
     if (index >= code_->numbers.size()) {
         return badBytecode("push_number: constant index out of range");
     }
-    push(ctx_->createEphemeralNumber(code_->numbers[index]));
+    push(immediate_->createImmediateNumber(code_->numbers[index]));
     return nullptr;
 }
 
@@ -1069,7 +1133,7 @@ Value* VM::opPushBigInt() {
     if (!neo::bigint::BigInt::parse(*digits, static_cast<int>(radix), value)) {
         return badBytecode("push_bigint: invalid literal");
     }
-    push(ctx_->createEphemeralBigInt(value));
+    push(immediate_->createImmediateBigInt(value));
     return nullptr;
 }
 
@@ -1120,7 +1184,7 @@ Value* VM::opDup() {
 
 Value* VM::opClone() {
     if (stack_.empty()) return badBytecode("clone: operand stack underflow");
-    Value* copy = ctx_->cloneValueEphemeral(top());
+    Value* copy = immediate_->cloneValueImmediate(top());
     if (copy == ctx_->oomValue()) return copy;
     push(copy);
     return nullptr;
@@ -1266,7 +1330,7 @@ Value* VM::opLoad() {
     if (detail::isErrorValue(result)) return fail(result);
     // 绑定槽位是活引用（赋值原地 replaceMeta），表达式读取须取快照，
     // 否则值被存入对象/数组后会被后续赋值改写。
-    Value* snapshot = ctx_->cloneValueEphemeral(result);
+    Value* snapshot = immediate_->cloneValueImmediate(result);
     if (snapshot == ctx_->oomValue()) return fail(snapshot);
     push(snapshot);
     return nullptr;
@@ -1287,7 +1351,7 @@ Value* VM::opLoadSoft() {
 
     Value* result = ctx_->loadSoft(*name);
     if (detail::isErrorValue(result)) return fail(result);
-    Value* snapshot = ctx_->cloneValueEphemeral(result);
+    Value* snapshot = immediate_->cloneValueImmediate(result);
     if (snapshot == ctx_->oomValue()) return fail(snapshot);
     push(snapshot);
     return nullptr;
@@ -1608,25 +1672,38 @@ Value* VM::opUpdateLocal() {
     // 绑定槽是活引用：先取快照，避免写回时原地改写正在读取的值。
     Value* binding = ctx_->load(*name);
     if (detail::isErrorValue(binding)) return fail(binding);
-    Value* old = ctx_->cloneValueEphemeral(binding);
+    TempValueRef bindingPin(immediate_, binding);
+    // 数字快路径（ADR-068 L3-2）：跳过 clone/toNumeric/通用二元运算。
+    if (binding->type()->kind() == TypeKind::Number) {
+        const double n = detail::numberValue(binding);
+        Value* updated =
+            immediate_->createImmediateNumber(increment ? n + 1.0 : n - 1.0);
+        if (detail::isErrorValue(updated)) return fail(updated);
+        TempValueRef updatedPin(immediate_, updated);
+        Value* stored = ctx_->store(*name, updated);
+        if (detail::isErrorValue(stored)) return fail(stored);
+        push(postfix ? immediate_->createImmediateNumber(n) : updated);
+        return nullptr;
+    }
+    Value* old = immediate_->cloneValueImmediate(binding);
     if (old == ctx_->oomValue()) return fail(old);
-    neo::core::PinGuard oldPin(old);
+    TempValueRef oldPin(immediate_, old);
 
     Value* numeric = detail::toNumericValue(ctx_, old);
     if (detail::isErrorValue(numeric)) return fail(numeric);
-    neo::core::PinGuard numericPin(numeric);
+    TempValueRef numericPin(immediate_, numeric);
 
     Value* one = numeric->type()->kind() == TypeKind::BigInt
-                    ? ctx_->createEphemeralBigInt(neo::bigint::BigInt(1))
-                    : ctx_->createEphemeralNumber(1.0);
+                    ? immediate_->createImmediateBigInt(neo::bigint::BigInt(1))
+                    : immediate_->createImmediateNumber(1.0);
     if (detail::isErrorValue(one)) return fail(one);
-    neo::core::PinGuard onePin(one);
+    TempValueRef onePin(immediate_, one);
 
     Value* updated = ctx_->binaryOp(
         increment ? BinaryOperator::Add : BinaryOperator::Sub, numeric, one);
     if (detail::isErrorValue(updated)) return fail(updated);
     if (detail::isInterruptValue(updated)) return updated;
-    neo::core::PinGuard updatedPin(updated);
+    TempValueRef updatedPin(immediate_, updated);
 
     Value* stored = ctx_->store(*name, updated);
     if (detail::isErrorValue(stored)) return fail(stored);
@@ -2295,6 +2372,44 @@ Value* VM::binary(BinaryOperator op) {
     }
     Value* right = pop();
     Value* left = pop();
+    // 数字快路径（ADR-068 L3-2）：双 Number 直接计算并 push immediate，
+    // 绕过通用运算符层（其结果仍是 transient tracked）。
+    if (left->type()->kind() == TypeKind::Number &&
+        right->type()->kind() == TypeKind::Number) {
+        const double a = detail::numberValue(left);
+        const double b = detail::numberValue(right);
+        switch (op) {
+            case BinaryOperator::Add:
+                push(immediate_->createImmediateNumber(a + b));
+                return nullptr;
+            case BinaryOperator::Sub:
+                push(immediate_->createImmediateNumber(a - b));
+                return nullptr;
+            case BinaryOperator::Mul:
+                push(immediate_->createImmediateNumber(a * b));
+                return nullptr;
+            case BinaryOperator::Div:
+                push(immediate_->createImmediateNumber(a / b));
+                return nullptr;
+            case BinaryOperator::LessThan:
+                push(ctx_->createBoolean(a < b));
+                return nullptr;
+            case BinaryOperator::GreaterThan:
+                push(ctx_->createBoolean(a > b));
+                return nullptr;
+            case BinaryOperator::LessThanOrEqual:
+                push(ctx_->createBoolean(a <= b));
+                return nullptr;
+            case BinaryOperator::GreaterThanOrEqual:
+                push(ctx_->createBoolean(a >= b));
+                return nullptr;
+            case BinaryOperator::StrictEqual:
+                push(ctx_->createBoolean(a == b));
+                return nullptr;
+            default:
+                break;
+        }
+    }
     Value* result = ctx_->binaryOp(op, left, right);
     if (detail::isErrorValue(result)) return fail(result);
     // Interrupt 是控制流信号（协程/异步挂起），原样交给外部消费。
@@ -2314,12 +2429,18 @@ Value* VM::increment(bool inc) {
     Value* old = pop();
     Value* numeric = detail::toNumericValue(ctx_, old);
     if (detail::isErrorValue(numeric)) return fail(numeric);
+    // 数字快路径（ADR-068 L3-2）：直接计算并 push immediate。
+    if (numeric->type()->kind() == TypeKind::Number) {
+        const double n = detail::numberValue(numeric);
+        push(immediate_->createImmediateNumber(inc ? n + 1.0 : n - 1.0));
+        return nullptr;
+    }
     Value* one = numeric->type()->kind() == TypeKind::BigInt
-                    ? ctx_->createEphemeralBigInt(neo::bigint::BigInt(1))
-                    : ctx_->createEphemeralNumber(1.0);
+                    ? immediate_->createImmediateBigInt(neo::bigint::BigInt(1))
+                    : immediate_->createImmediateNumber(1.0);
     if (detail::isErrorValue(one)) return fail(one);
     // one 仅由 C++ 局部持有，binaryOp 可能触发分配/GC，须钉住。
-    neo::core::PinGuard onePin(one);
+    TempValueRef onePin(immediate_, one);
     Value* result = ctx_->binaryOp(inc ? BinaryOperator::Add : BinaryOperator::Sub,
                                    numeric, one);
     if (detail::isErrorValue(result)) return fail(result);
@@ -3332,10 +3453,15 @@ Value* VM::opDirectEvalMethodTail() {
     Value* signal =
         ctx_->createInterrupt(neo::core::InterruptKind::TailCall, pc_, nullptr);
     if (detail::isErrorValue(signal)) return signal;
+    // signal 是匿名信号值；materialize 可能触发 GC，须钉住否则 data 被回收。
+    neo::core::PinGuard signalPin(signal);
     auto* data = neo::core::asInterrupt(signal);
-    data->tailFn = fn;
-    data->tailThis = receiver;
-    data->tailArgs = std::move(args);
+    data->tailFn = immediate_->materialize(fn);
+    data->tailThis = immediate_->materialize(receiver);
+    data->tailArgs.resize(args.size());
+    for (size_t i = 0; i < args.size(); ++i) {
+        data->tailArgs[i] = immediate_->materialize(args[i]);
+    }
     return unwindReturn(signal);
 }
 
@@ -3525,10 +3651,14 @@ Value* VM::opDirectEvalTail() {
     Value* signal =
         ctx_->createInterrupt(neo::core::InterruptKind::TailCall, pc_, nullptr);
     if (detail::isErrorValue(signal)) return signal;
+    neo::core::PinGuard signalPin(signal);
     auto* data = neo::core::asInterrupt(signal);
-    data->tailFn = fn;
+    data->tailFn = immediate_->materialize(fn);
     data->tailThis = ctx_->createUndefined();
-    data->tailArgs = std::move(args);
+    data->tailArgs.resize(args.size());
+    for (size_t i = 0; i < args.size(); ++i) {
+        data->tailArgs[i] = immediate_->materialize(args[i]);
+    }
     return unwindReturn(signal);
 }
 
@@ -3644,10 +3774,14 @@ Value* VM::opTailCall() {
     Value* signal =
         ctx_->createInterrupt(neo::core::InterruptKind::TailCall, pc_, nullptr);
     if (detail::isErrorValue(signal)) return signal;
+    neo::core::PinGuard signalPin(signal);
     auto* data = neo::core::asInterrupt(signal);
-    data->tailFn = fn;
+    data->tailFn = immediate_->materialize(fn);
     data->tailThis = ctx_->createUndefined();
-    data->tailArgs = std::move(args);
+    data->tailArgs.resize(args.size());
+    for (size_t i = 0; i < args.size(); ++i) {
+        data->tailArgs[i] = immediate_->materialize(args[i]);
+    }
     // 尾调用等价于 return <call>：先展开本帧剩余的 finally（若有），
     // 展开完毕才把信号交给调用方复用执行帧。
     return unwindReturn(signal);
@@ -3670,10 +3804,14 @@ Value* VM::opTailCallMethod() {
     Value* signal =
         ctx_->createInterrupt(neo::core::InterruptKind::TailCall, pc_, nullptr);
     if (detail::isErrorValue(signal)) return signal;
+    neo::core::PinGuard signalPin(signal);
     auto* data = neo::core::asInterrupt(signal);
-    data->tailFn = fn;
-    data->tailThis = receiver;
-    data->tailArgs = std::move(args);
+    data->tailFn = immediate_->materialize(fn);
+    data->tailThis = immediate_->materialize(receiver);
+    data->tailArgs.resize(args.size());
+    for (size_t i = 0; i < args.size(); ++i) {
+        data->tailArgs[i] = immediate_->materialize(args[i]);
+    }
     return unwindReturn(signal);
 }
 
