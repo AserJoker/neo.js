@@ -91,6 +91,20 @@ std::string errorNameOf(IContext* ctx, Value* error) {
             std::string name = stringOf(ctx->getProperty(child, "name"));
             return name.empty() ? "Error" : name;
         }
+        case TypeKind::Error: {
+            // $DONE(error) 直接收到 Error 对象（非 Exception 包装）。
+            std::string name = stringOf(ctx->getProperty(error, "name"));
+            return name.empty() ? "Error" : name;
+        }
+        case TypeKind::Object: {
+            // Test262Error 等 JS 定义的错误构造函数实例是普通对象。
+            Value* ctor = ctx->getProperty(error, "constructor");
+            if (ctor != nullptr && ctor->type()->kind() == TypeKind::Function) {
+                std::string ctorName = stringOf(ctx->getProperty(ctor, "name"));
+                if (!ctorName.empty()) return ctorName;
+            }
+            return "Object";
+        }
         default:
             return {};
     }
@@ -108,6 +122,11 @@ std::string errorMessageOf(IContext* ctx, Value* error) {
             std::string message = stringOf(ctx->getProperty(child, "message"));
             if (!message.empty()) return message;
             return stringOf(ctx->getProperty(child, "name"));
+        }
+        case TypeKind::Error: {
+            std::string message = stringOf(ctx->getProperty(error, "message"));
+            if (!message.empty()) return message;
+            return stringOf(ctx->getProperty(error, "name"));
         }
         default:
             return {};
@@ -271,6 +290,7 @@ Value* moduleLoaderNative(IContext* ctx, std::string_view id, void* userData) {
     compilation.evaluatePc = compiled.evaluatePc;
     compilation.imports = std::move(compiled.imports);
     compilation.exports = std::move(compiled.exports);
+    compilation.requestedModules = std::move(compiled.requestedModules);
     if (!ctx->setModuleCompilation(id, std::move(compilation))) {
         return ctx->oomValue();
     }
@@ -333,6 +353,128 @@ bool installHost(IContext* ctx) {
         return false;
     }
     return ctx->defineGlobal("$262", host, true, false, true);
+}
+
+// 模块用例：以 Module 目标编译，登记编译产物后走完整实例化/链接/求值。
+// 返回值为导出对象；TLA 模块返回顶层能力 Promise（由 async 分支继续驱动）。
+ScriptOutcome executeModule(IContext* ctx, const std::string& source,
+                            const std::string& filename, int timeoutMs) {
+    ScriptOutcome outcome;
+
+    neo::frontend::Parser parser(
+        source, neo::frontend::ParserOptions{neo::frontend::SourceType::Module});
+    neo::frontend::ParseResult parsed = parser.parseProgram();
+    if (!parsed.ok()) {
+        outcome.phase = Phase::Parse;
+        outcome.name = "SyntaxError";
+        if (!parsed.errors.empty()) {
+            const auto& error = parsed.errors.front();
+            outcome.message = error.message + " (" +
+                              std::to_string(error.location.line) + ":" +
+                              std::to_string(error.location.column) + ")";
+        }
+        return outcome;
+    }
+
+    neo::sema::SemaResult sema = neo::sema::runSema(*parsed.program);
+    if (!sema.ok()) {
+        outcome.phase = Phase::Sema;
+        outcome.name = "SyntaxError";
+        const auto& error = sema.errors.front();
+        outcome.message = error.message + " (" +
+                          std::to_string(error.location.line) + ":" +
+                          std::to_string(error.location.column) + ")";
+        return outcome;
+    }
+
+    neo::compiler::Compiler compiler(
+        static_cast<const neo::frontend::Program&>(*parsed.program), sema,
+        neo::compiler::CompilerOptions{filename});
+    neo::compiler::CompileResult compiled = compiler.compile();
+    if (!compiled.ok()) {
+        outcome.phase = Phase::Compile;
+        outcome.name = "SyntaxError";
+        if (!compiled.errors.empty()) {
+            const auto& error = compiled.errors.front();
+            outcome.message = error.message + " (" +
+                              std::to_string(error.range.start.line) + ":" +
+                              std::to_string(error.range.start.column) + ")";
+        }
+        return outcome;
+    }
+
+    neo::core::ModuleCompilation compilation;
+    compilation.code = std::move(compiled.code);
+    compilation.declarePc = compiled.declarePc;
+    compilation.instantiatePc = compiled.instantiatePc;
+    compilation.evaluatePc = compiled.evaluatePc;
+    compilation.imports = std::move(compiled.imports);
+    compilation.exports = std::move(compiled.exports);
+    compilation.requestedModules = std::move(compiled.requestedModules);
+    if (!ctx->setModuleCompilation(filename, std::move(compilation))) {
+        outcome.phase = Phase::Runtime;
+        outcome.name = "RangeError";
+        outcome.message = "out of memory";
+        return outcome;
+    }
+
+    Watchdog watchdog(ctx, timeoutMs);
+    Value* result = ctx->importModule(filename);
+    watchdog.stop();
+
+    // TLA：importModule 返回顶层能力 Promise。驱动微任务直到完成，再取一次
+    // 模块结果以暴露异步求值错误（negative runtime 用例依赖此路径）。
+    // 模块可能含 TLA 或异步依赖：importModule 返回导出对象时求值尚未完成。
+    // 驱动微任务直到静止，再取一次模块结果以暴露异步求值错误
+    // （negative runtime 用例依赖此路径）。
+    if (!neo::core::detail::isErrorValue(result)) {
+        const auto start = std::chrono::steady_clock::now();
+        bool timedOut = false;
+        while (ctx->hasRunnableTask()) {
+            if (timeoutMs > 0) {
+                const auto elapsed =
+                    std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - start);
+                if (elapsed.count() > timeoutMs) {
+                    timedOut = true;
+                    break;
+                }
+            }
+            ctx->runOneTask();
+        }
+        if (timedOut) {
+            outcome.phase = Phase::Timeout;
+            outcome.name = "Timeout";
+            outcome.message =
+                "test exceeded " + std::to_string(timeoutMs) + "ms";
+            return outcome;
+        }
+        Value* settled = ctx->importModule(filename);
+        if (settled != nullptr && neo::core::detail::isErrorValue(settled)) {
+            result = settled;
+        }
+    }
+
+    if (watchdog.timedOut()) {
+        outcome.phase = Phase::Timeout;
+        outcome.name = "Timeout";
+        outcome.message = "test exceeded " + std::to_string(timeoutMs) + "ms";
+        return outcome;
+    }
+    if (result == nullptr) {
+        outcome.value = ctx->createUndefined();
+        return outcome;
+    }
+    if (neo::core::detail::isErrorValue(result) ||
+        neo::core::detail::isInterruptValue(result)) {
+        outcome.phase = Phase::Runtime;
+        outcome.name = errorNameOf(ctx, result);
+        outcome.message = errorMessageOf(ctx, result);
+        outcome.value = result;
+        return outcome;
+    }
+    outcome.value = result;
+    return outcome;
 }
 
 ScriptOutcome executeScript(IContext* ctx, std::string source,
@@ -415,16 +557,8 @@ ScriptOutcome executeScript(IContext* ctx, std::string source,
 
 bool shouldSkip(const Metadata& meta, const RunnerOptions& options,
                 std::string& reason) {
-    if (meta.hasFlag("module")) {
-        reason = "module tests not implemented (M6-3)";
-        return true;
-    }
     if (meta.hasFlag("CanBlockIsTrue")) {
         reason = "main context cannot block";
-        return true;
-    }
-    if (meta.hasNegative && meta.negative.phase == "resolution") {
-        reason = "module resolution not implemented (M6-3)";
         return true;
     }
     for (const std::string& feature : meta.features) {
@@ -585,9 +719,12 @@ bool runVariant(const RunnerOptions& options, const std::string& absPath,
     }
 
     const std::string source = readFile(absPath);
+    const bool isModule = meta.hasFlag("module");
     const bool strict = variant == "strict";
     ScriptOutcome outcome =
-        executeScript(ctx.get(), source, result.path, strict, timeoutMs);
+        isModule ? executeModule(ctx.get(), source, result.path, timeoutMs)
+                 : executeScript(ctx.get(), source, result.path, strict,
+                                 timeoutMs);
 
     if (isAsync && !meta.hasNegative && outcome.phase == Phase::Ok) {
         bool timedOut = false;
@@ -628,6 +765,23 @@ bool runVariant(const RunnerOptions& options, const std::string& absPath,
                                 : "expected parse error, got runtime error";
             result.errorName = outcome.name;
             result.errorMessage = outcome.message;
+            return false;
+        }
+        if (expectedPhase == "resolution") {
+            // 链接/解析期错误：编译阶段或 importModule 建链阶段返回错误。
+            if (outcome.phase == Phase::Runtime ||
+                outcome.phase == Phase::Parse || outcome.phase == Phase::Sema ||
+                outcome.phase == Phase::Compile) {
+                if (expectedType.empty() || outcome.name == expectedType) {
+                    return true;
+                }
+                result.status = Status::Fail;
+                result.reason = "expected " + expectedType +
+                                " at resolution, got " + outcome.name;
+                return false;
+            }
+            result.status = Status::Fail;
+            result.reason = "expected resolution error, test completed";
             return false;
         }
         if (expectedPhase == "runtime") {
@@ -705,7 +859,10 @@ TestResult runTest(const RunnerOptions& options, const std::string& absPath,
     }
 
     std::vector<std::string> variants;
-    if (meta.hasFlag("raw")) {
+    if (meta.hasFlag("module")) {
+        // 模块代码恒为严格模式，test262 不为模块生成 sloppy/strict 两变体。
+        variants = {"module"};
+    } else if (meta.hasFlag("raw")) {
         variants = {"raw"};
     } else if (meta.hasFlag("onlyStrict")) {
         variants = {"strict"};
