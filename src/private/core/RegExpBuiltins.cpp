@@ -1178,16 +1178,6 @@ Value* regexpSymbolSplit(IContext* ctx, Value* self, size_t argc,
     PinGuard pinInput(input);
     const std::u16string subject = toUtf16(*stringData(input));
 
-    std::uint32_t limit = 0xFFFFFFFFu;
-    // limit 为 undefined 时取 2^32-1；否则 ToUint32（NaN → 0）。
-    if (argc > 1 && argv[1]->type()->kind() != TypeKind::Undefined) {
-        Value* number = detail::toNumberValue(ctx, argv[1]);
-        if (isError(number)) return number;
-        limit = detail::toUint32(
-            detail::numberValue(number));
-    }
-    if (limit == 0) return ctx->createArray();
-
     Value* result = ctx->createArray();
     if (result == ctx->oomValue()) return result;
 
@@ -1211,6 +1201,16 @@ Value* regexpSymbolSplit(IContext* ctx, Value* self, size_t argc,
     // species 构造器可返回任意带 exec 的对象；仅回退到内建匹配时才需要
     // [[RegExpMatcher]]（由 regExpExecValue 负责抛错）。
     RegExpData* splitData = regexpData(splitter);
+
+    // 步骤 13：limit 的 ToUint32 在 splitter 构造之后，其副作用（例如
+    // valueOf 中调用 compile）不得影响已构造的 splitter。
+    std::uint32_t limit = 0xFFFFFFFFu;
+    if (argc > 1 && argv[1]->type()->kind() != TypeKind::Undefined) {
+        Value* number = detail::toNumberValue(ctx, argv[1]);
+        if (isError(number)) return number;
+        limit = detail::toUint32(detail::numberValue(number));
+    }
+    if (limit == 0) return result;
 
     auto advance = [&subject, unicode](std::size_t index) {
         if (!unicode || index + 1 >= subject.size()) return index + 1;
