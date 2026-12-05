@@ -3131,7 +3131,8 @@ TEST(CompilerTest, FunctionCallerAndArgumentsAreRestricted) {
     Value* value = runScriptResult(
         f,
         "var result = '';"
-        // 非严格普通函数：自有 caller/arguments = null（Annex B.3.5）。
+        // 非严格普通函数：自有 caller/arguments = undefined（未实现 legacy
+        // caller 扩展，用 undefined 表示不支持；Annex B.3.5）。
         "function f() {}"
         "result += String(f.caller);"
         "f.arguments = 1;"
@@ -3144,7 +3145,7 @@ TEST(CompilerTest, FunctionCallerAndArgumentsAreRestricted) {
     ASSERT_NE(value, nullptr);
     ASSERT_EQ(value->type()->kind(), TypeKind::String);
     EXPECT_EQ(static_cast<StringData*>(value->data())->value,
-              "null:null:TypeError:TypeError:false");
+              "undefined:undefined:TypeError:TypeError:false");
 }
 
 TEST(CompilerTest, FunctionLengthExcludesDefaultsAndRest) {

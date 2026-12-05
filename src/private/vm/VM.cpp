@@ -1590,18 +1590,21 @@ Value* VM::opSetFunctionLength() {
     return nullptr;
 }
 
-// 非严格普通函数：Annex B.3.5 风格的自有 caller/arguments（值 null）。
+// 非严格普通函数：Annex B.3.5 风格的自有 caller/arguments。
+// 本引擎不实现 legacy caller 扩展，故值为 undefined（而非 null）：调用方
+// 据此可判定扩展不受支持（test262 明确接受该形式），同时保持非可写、
+// 非可配置数据属性的值稳定，满足 [[GetOwnProperty]] 不变量。
 // 严格函数/方法/生成器/箭头不调用本指令，读写走 Function.prototype 受限访问器。
 Value* VM::opSetFunctionSloppy() {
     if (stack_.empty()) {
         return badBytecode("set_function_sloppy: operand stack underflow");
     }
     Value* fn = top();
-    Value* nullValue = ctx_->createNull();
-    if (detail::isErrorValue(nullValue)) return fail(nullValue);
+    Value* undefinedValue = ctx_->createUndefined();
+    if (detail::isErrorValue(undefinedValue)) return fail(undefinedValue);
     for (const char* name : {"caller", "arguments"}) {
-        Value* result = ctx_->defineProperty(fn, name, nullValue, false, false,
-                                             false);
+        Value* result = ctx_->defineProperty(fn, name, undefinedValue, false,
+                                             false, false);
         if (detail::isErrorValue(result)) return fail(result);
     }
     return nullptr;
