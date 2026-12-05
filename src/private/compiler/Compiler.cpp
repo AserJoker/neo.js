@@ -2062,7 +2062,7 @@ void Compiler::compileExportDefaultDeclaration(
             static_cast<const frontend::ClassDeclaration&>(declaration);
         const bool named =
             klass.id && klass.id->kind() == NodeKind::Identifier;
-        compileClassDeclaration(klass, !named);
+        compileClassDeclaration(klass, !named, named ? "" : "default");
         // §15.2.3.11 step 4：仅当类没有自有 "name"（如 static name 方法）
         // 时才按 default 推断名字。
         if (!named) code_->setFuncNameIfAbsent("default");
@@ -4288,7 +4288,8 @@ void Compiler::compileVariableDeclaration(
 }
 
 void Compiler::compileClassDeclaration(
-    const frontend::ClassDeclaration& node, bool leaveValue) {
+    const frontend::ClassDeclaration& node, bool leaveValue,
+    std::string_view inferredName) {
     if (!node.body || node.body->kind() != NodeKind::ClassBody) {
         error(node, "compiler: class declaration missing body");
         code_->pushUndefined();
@@ -4318,6 +4319,11 @@ void Compiler::compileClassDeclaration(
     if (!name.empty()) {
         code_->dup();
         code_->initialize(name);
+    }
+    // 匿名 export default class 的推断名也必须在静态字段初始化器执行前生效
+    // （§15.7.14 step 18），否则 `static f = this.name` 观察到空名字。
+    if (name.empty() && !inferredName.empty()) {
+        code_->setFuncNameIfAbsent(inferredName);
     }
     compileClassElements(body);
     privateScopes_.pop_back();
@@ -4951,7 +4957,11 @@ void Compiler::compileFieldInitializer(const frontend::Node& value,
     code_->pushScope();
     const bool savedInFieldInitializer = inFieldInitializer_;
     inFieldInitializer_ = true;
+    // 初始化器是独立函数：其 this 由调用方（实例/构造器）提供，不能按
+    // 模块顶层 this=undefined 处理（§15.7.14 静态字段初始化）。
+    ++functionDepth_;
     compileNamedExpression(value, name);
+    --functionDepth_;
     inFieldInitializer_ = savedInFieldInitializer;
     code_->ret();
     uint32_t afterBody = code_->here();
