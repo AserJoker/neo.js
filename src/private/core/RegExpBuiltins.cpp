@@ -357,6 +357,43 @@ Value* makeResultArray(IContext* ctx, const RegExpData& data,
     return array;
 }
 
+// Annex B B.2.4.2：RegExpBuiltinExec 更新构造器的遗留静态属性。
+void updateLegacyRegExpStatics(IContext* ctx, const std::u16string& subject,
+                               const regex::MatchResult& result,
+                               Value* input) {
+    LegacyRegExpStatics& statics = ctx->legacyRegExpStatics();
+    statics.hasMatch = true;
+    statics.input = *stringData(input);
+    statics.lastMatch = slice(subject, result.start, result.end);
+    statics.leftContext = slice(subject, 0, result.start);
+    statics.rightContext = slice(subject, result.end, subject.size());
+    statics.lastParen.clear();
+    for (int i = 0; i < 9; ++i) {
+        const std::size_t index = static_cast<std::size_t>(i + 1);
+        if (index < result.captures.size() &&
+            result.captures[index].matched) {
+            statics.parens[i] =
+                slice(subject, result.captures[index].start,
+                      result.captures[index].end);
+            statics.lastParen = statics.parens[i];
+        } else {
+            statics.parens[i].clear();
+        }
+    }
+}
+
+void clearLegacyRegExpStatics(IContext* ctx, const std::u16string& subject,
+                              Value* input) {
+    LegacyRegExpStatics& statics = ctx->legacyRegExpStatics();
+    statics.hasMatch = false;
+    statics.input = *stringData(input);
+    statics.lastMatch.clear();
+    statics.lastParen.clear();
+    statics.leftContext = fromUtf16(subject);
+    statics.rightContext.clear();
+    for (std::string& paren : statics.parens) paren.clear();
+}
+
 // 读取 lastIndex 并在 global/sticky 时更新；返回结果数组 / null / 错误值。
 Value* execString(IContext* ctx, Value* regexp, const RegExpData& data,
                   const std::u16string& subject, Value* input) {
@@ -382,6 +419,7 @@ Value* execString(IContext* ctx, Value* regexp, const RegExpData& data,
     }
 
     if (!result.matched()) {
+        clearLegacyRegExpStatics(ctx, subject, input);
         if (data.global || data.sticky) {
             Value* r = setLastIndex(ctx, regexp, 0);
             if (isError(r)) return r;
@@ -389,6 +427,7 @@ Value* execString(IContext* ctx, Value* regexp, const RegExpData& data,
         return nullOf(ctx);
     }
 
+    updateLegacyRegExpStatics(ctx, subject, result, input);
     if (data.global || data.sticky) {
         Value* r = setLastIndex(ctx, regexp, result.end);
         if (isError(r)) return r;
@@ -425,12 +464,17 @@ Value* regexpCreate(IContext* ctx, size_t argc, Value* argv[], bool construct) {
     if (Value* err = isRegExpValue(ctx, patternArg, patternIsRegExp)) return err;
 
     if (patternIsRegExp) {
-        // 步骤 3：函数调用且 constructor 为 %RegExp% 时原样返回。
-        if (!construct) {
+        // 步骤 4.b：flags 为 undefined 且 newTarget 与 pattern.constructor
+        // 同一时原样返回 pattern（含 `new RegExp(re)`）。
+        if (flagsArg->type()->kind() == TypeKind::Undefined) {
             Value* patternConstructor =
                 ctx->getProperty(patternArg, "constructor");
             if (isError(patternConstructor)) return patternConstructor;
-            if (patternConstructor == ctx->regexpCtor()) return patternArg;
+            Value* newTarget = construct ? ctx->newTarget() : nullptr;
+            if (newTarget == nullptr) newTarget = ctx->regexpCtor();
+            if (detail::sameValue(newTarget, patternConstructor)) {
+                return patternArg;
+            }
         }
         // 步骤 4：P = Get(pattern, "source")；F = flags 或 Get(pattern, "flags")。
         Value* source = ctx->getProperty(patternArg, "source");
@@ -1952,6 +1996,55 @@ Value* regexpEscape(IContext* ctx, Value*, size_t argc, Value* argv[]) {
     return ctx->createString(escaped);
 }
 
+// —— Annex B B.2.4.2 遗留静态属性访问器 ——
+
+Value* legacyRegExpReceiverError(IContext* ctx, Value* self) {
+    if (detail::sameValue(self, ctx->regexpCtor())) return nullptr;
+    return detail::typeError(
+        ctx, "RegExp legacy accessor called on incompatible receiver");
+}
+
+Value* legacyInputGetter(IContext* ctx, Value* self, size_t, Value*[]) {
+    if (Value* error = legacyRegExpReceiverError(ctx, self)) return error;
+    return ctx->createString(ctx->legacyRegExpStatics().input);
+}
+
+Value* legacyLastMatchGetter(IContext* ctx, Value* self, size_t, Value*[]) {
+    if (Value* error = legacyRegExpReceiverError(ctx, self)) return error;
+    return ctx->createString(ctx->legacyRegExpStatics().lastMatch);
+}
+
+Value* legacyLastParenGetter(IContext* ctx, Value* self, size_t, Value*[]) {
+    if (Value* error = legacyRegExpReceiverError(ctx, self)) return error;
+    return ctx->createString(ctx->legacyRegExpStatics().lastParen);
+}
+
+Value* legacyLeftContextGetter(IContext* ctx, Value* self, size_t, Value*[]) {
+    if (Value* error = legacyRegExpReceiverError(ctx, self)) return error;
+    return ctx->createString(ctx->legacyRegExpStatics().leftContext);
+}
+
+Value* legacyRightContextGetter(IContext* ctx, Value* self, size_t, Value*[]) {
+    if (Value* error = legacyRegExpReceiverError(ctx, self)) return error;
+    return ctx->createString(ctx->legacyRegExpStatics().rightContext);
+}
+
+template <int Index>
+Value* legacyParenGetter(IContext* ctx, Value* self, size_t, Value*[]) {
+    if (Value* error = legacyRegExpReceiverError(ctx, self)) return error;
+    return ctx->createString(ctx->legacyRegExpStatics().parens[Index]);
+}
+
+Value* legacyInputSetter(IContext* ctx, Value* self, size_t argc,
+                         Value* argv[]) {
+    if (Value* error = legacyRegExpReceiverError(ctx, self)) return error;
+    Value* text =
+        toStringArg(ctx, argc > 0 ? argv[0] : undefinedOf(ctx));
+    if (isError(text)) return text;
+    ctx->legacyRegExpStatics().input = *stringData(text);
+    return undefinedOf(ctx);
+}
+
 }  // namespace
 
 // —— 注册 ——
@@ -2019,6 +2112,22 @@ bool defineGetter(IContext* ctx, Value* target, const char* name,
                                         true));
 }
 
+// 遗留静态属性：getter + 可选 setter，enumerable=false/configurable=true。
+bool defineLegacyAccessor(IContext* ctx, Value* target, const char* name,
+                          NativeFn getter, NativeFn setter) {
+    Value* get = ctx->createNativeFunction(getter, 0);
+    if (get == ctx->oomValue()) return false;
+    ctx->setFunctionName(get, std::string("get ") + name);
+    Value* set = nullptr;
+    if (setter != nullptr) {
+        set = ctx->createNativeFunction(setter, 1);
+        if (set == ctx->oomValue()) return false;
+        ctx->setFunctionName(set, std::string("set ") + name);
+    }
+    return !isError(
+        ctx->defineAccessor(target, name, get, set, false, true));
+}
+
 }  // namespace
 
 bool compileRegExp(std::string_view pattern, std::string_view flags,
@@ -2048,6 +2157,14 @@ bool registerRegExpBuiltins(IContext* ctx) {
     Value* ctor = ctx->createNativeFunction(regexpCtor, 0);
     if (ctor == ctx->oomValue()) return false;
     ctx->setFunctionName(ctor, "RegExp");
+    // 规范 length 为 2，但 0 个实参也合法：minArgc 保持 0，length 单独定义。
+    {
+        Value* len = ctx->createNumber(2);
+        if (len == ctx->oomValue()) return false;
+        if (isError(ctx->defineProperty(ctor, "length", len, false, false,
+                                        true)))
+            return false;
+    }
     ctx->setFunctionConstructor(ctor, regexpConstruct);
     ctx->setRegExpCtor(ctor);
 
@@ -2118,6 +2235,48 @@ bool registerRegExpBuiltins(IContext* ctx) {
         return false;
 
     if (!defineMethod(ctx, ctor, "escape", regexpEscape, 1)) return false;
+
+    // Annex B B.2.4.2 遗留静态属性（含别名）。
+    if (!defineLegacyAccessor(ctx, ctor, "input", legacyInputGetter,
+                              legacyInputSetter))
+        return false;
+    if (!defineLegacyAccessor(ctx, ctor, "$_", legacyInputGetter,
+                              legacyInputSetter))
+        return false;
+    if (!defineLegacyAccessor(ctx, ctor, "lastMatch", legacyLastMatchGetter,
+                              nullptr))
+        return false;
+    if (!defineLegacyAccessor(ctx, ctor, "$&", legacyLastMatchGetter, nullptr))
+        return false;
+    if (!defineLegacyAccessor(ctx, ctor, "lastParen", legacyLastParenGetter,
+                              nullptr))
+        return false;
+    if (!defineLegacyAccessor(ctx, ctor, "$+", legacyLastParenGetter, nullptr))
+        return false;
+    if (!defineLegacyAccessor(ctx, ctor, "leftContext",
+                              legacyLeftContextGetter, nullptr))
+        return false;
+    if (!defineLegacyAccessor(ctx, ctor, "$`", legacyLeftContextGetter, nullptr))
+        return false;
+    if (!defineLegacyAccessor(ctx, ctor, "rightContext",
+                              legacyRightContextGetter, nullptr))
+        return false;
+    if (!defineLegacyAccessor(ctx, ctor, "$'", legacyRightContextGetter,
+                              nullptr))
+        return false;
+    {
+        NativeFn parenGetters[9] = {
+            legacyParenGetter<0>, legacyParenGetter<1>, legacyParenGetter<2>,
+            legacyParenGetter<3>, legacyParenGetter<4>, legacyParenGetter<5>,
+            legacyParenGetter<6>, legacyParenGetter<7>, legacyParenGetter<8>,
+        };
+        for (int i = 0; i < 9; ++i) {
+            const std::string name = "$" + std::to_string(i + 1);
+            if (!defineLegacyAccessor(ctx, ctor, name.c_str(),
+                                      parenGetters[i], nullptr))
+                return false;
+        }
+    }
 
     ctx->defineGlobal("RegExp", ctor, true, false, true);
 

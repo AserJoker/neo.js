@@ -153,6 +153,17 @@ struct NativeClassDef {
     std::vector<NativeClassPrivateAccessor> staticPrivateAccessors;
 };
 
+// Annex B B.2.4.2：RegExp 构造器的遗留静态属性状态（最近一次成功匹配）。
+struct LegacyRegExpStatics {
+    bool hasMatch = false;
+    std::string input;
+    std::string lastMatch;
+    std::string lastParen;
+    std::string leftContext;
+    std::string rightContext;
+    std::string parens[9];
+};
+
 // 引擎门面：持有 GC 所有权 + 注入 IAllocator/Console + Scope 树
 class IContext {
 public:
@@ -904,6 +915,8 @@ public:
     virtual void setRegExpPrototype(Value* proto) = 0;
     virtual Value* regexpCtor() const = 0;
     virtual void setRegExpCtor(Value* ctor) = 0;
+    // Annex B 遗留静态属性状态；由 RegExpBuiltinExec 更新。
+    virtual LegacyRegExpStatics& legacyRegExpStatics() = 0;
 
     // createError: 创建 Error 对象（ES2024 §20.5.1.1 Error 构造的简化版）。
     //   message  —— 消息（空则不定义 message 属性）；
