@@ -110,39 +110,48 @@ Value* invokeNativeFunction(IContext* ctx, Value* fn, Value* thisArg, size_t arg
     ++d->activeCalls;
 
     // 4. 执行作用域：
+    //    native 快路径（needsExecScope=false）不建 execScope：this 由参数传入、
+    //    无 arguments、不建命名绑定，调用期无需新的环境记录。默认仍建，
+    //    只有显式声明的纯函数式内建走快路径；async native、协程恢复或
+    //    构造调用始终建。
     //    恢复协程时重挂保存的孤立子树（resumeScope）；否则新建临时执行作用域。
     //    查找链 execScope → closureScope → rootScope → global 自然经过闭包作用域。
+    const bool useExecScope = resumeScope != nullptr || d->needsExecScope ||
+                              d->asyncNative || newTarget != nullptr ||
+                              outThis != nullptr;
     Scope* execScope = nullptr;
-    if (resumeScope != nullptr) {
-        resumeScope->reparent(d->closureScope);
-        ctx->setCurrentScope(resumeScope);
-        execScope = resumeScope;
-    } else {
-        execScope = ctx->pushNewScope(d->closureScope);
-        if (execScope == nullptr) {
-            // 临时 scope 分配失败（OOM）：撤销挂载并恢复 root，返回 OOM 哨兵
-            if (--d->activeCalls == 0 && !d->capturesEnvironment) {
-                detachClosureScope(d);
+    if (useExecScope) {
+        if (resumeScope != nullptr) {
+            resumeScope->reparent(d->closureScope);
+            ctx->setCurrentScope(resumeScope);
+            execScope = resumeScope;
+        } else {
+            execScope = ctx->pushNewScope(d->closureScope);
+            if (execScope == nullptr) {
+                // 临时 scope 分配失败（OOM）：撤销挂载并恢复 root，返回 OOM 哨兵
+                if (--d->activeCalls == 0 && !d->capturesEnvironment) {
+                    detachClosureScope(d);
+                }
+                ctx->setRootScope(savedRoot);
+                ctx->setCurrentScope(savedCurrent);
+                ctx->setCurrentFunctionEnv(savedFunctionEnv);
+                ctx->setCurrentFunction(savedFunction);
+                return ctx->oomValue();
             }
-            ctx->setRootScope(savedRoot);
-            ctx->setCurrentScope(savedCurrent);
-            ctx->setCurrentFunctionEnv(savedFunctionEnv);
-            ctx->setCurrentFunction(savedFunction);
-            return ctx->oomValue();
         }
-    }
 
-    // 4.5 绑定函数环境（ADR-047）：this / new.target 放 execScope 专用槽。
-    //     协程恢复时槽已存在，保留首次绑定的值，不重复覆盖。
-    //     普通调用 thisArg 可能为 nullptr（如构造钩子），按 undefined 处理；
-    //     newTarget 为 nullptr 表示普通调用。
-    if (!execScope->hasOwnThis()) {
-        execScope->setThis(thisArg != nullptr ? thisArg : ctx->createUndefined());
+        // 4.5 绑定函数环境（ADR-047）：this / new.target 放 execScope 专用槽。
+        //     协程恢复时槽已存在，保留首次绑定的值，不重复覆盖。
+        //     普通调用 thisArg 可能为 nullptr（如构造钩子），按 undefined 处理；
+        //     newTarget 为 nullptr 表示普通调用。
+        if (!execScope->hasOwnThis()) {
+            execScope->setThis(thisArg != nullptr ? thisArg : ctx->createUndefined());
+        }
+        if (!execScope->hasOwnNewTarget()) {
+            execScope->setNewTarget(newTarget != nullptr ? newTarget : ctx->createUndefined());
+        }
+        ctx->setCurrentFunctionEnv(execScope);
     }
-    if (!execScope->hasOwnNewTarget()) {
-        execScope->setNewTarget(newTarget != nullptr ? newTarget : ctx->createUndefined());
-    }
-    ctx->setCurrentFunctionEnv(execScope);
     ctx->setCurrentFunction(fn);
 
     // 5. native 调用（构造钩子优先由调用方显式传入）
@@ -202,10 +211,13 @@ Value* invokeNativeFunction(IContext* ctx, Value* fn, Value* thisArg, size_t arg
     // 9. 平衡栈：native 协议允许栈不平衡（如保存现场后不立即返回），
     //    循环 pop 直到 current 回到 closureScope（查找链的持久层）。
     //    先把函数环境恢复为调用方，避免 execScope 被 pop 后缓存悬垂。
-    ctx->setCurrentFunctionEnv(savedFunctionEnv);
+    //    快路径未建 execScope，current 始终是调用方作用域，无需回退。
     ctx->setCurrentFunction(savedFunction);
-    while (ctx->current() != d->closureScope) {
-        ctx->popScope();
+    if (useExecScope) {
+        ctx->setCurrentFunctionEnv(savedFunctionEnv);
+        while (ctx->current() != d->closureScope) {
+            ctx->popScope();
+        }
     }
 
     // 10. 最外层调用退出时摘除闭包作用域，恢复孤立状态（不再是 GC 根）。

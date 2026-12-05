@@ -90,6 +90,10 @@ struct FunctionCreateOptions {
     // async native：调用返回 Promise，函数体以协程阶段机执行。
     // 自动强制 constructible=false、hasPrototypeProperty=false。
     bool asyncNative = false;
+    // native 调用是否需要独立执行作用域。默认 true（保持既有语义：native
+    // 可经 current()/currentFunctionEnv() 访问执行环境）。纯函数式 native
+    // （this 走参数、无 arguments、不建命名绑定）可置 false 走快路径。
+    bool needsExecScope = true;
     bool isClassConstructor = false;
     bool isDerived = false;
     Value* homeObject = nullptr;       // [[HomeObject]]（借用，GC 由函数遍历）
@@ -353,6 +357,11 @@ public:
     // call: 纯代理 ctx->call(fn, thisArg, argc, argv) → fn->type()->call(this, fn, thisArg, argc, argv)。
     //       非函数类型返回 Exception("xxx is not a function")。
     virtual Value* call(Value* fn, Value* thisArg, size_t argc, Value* argv[]) = 0;
+
+    // 当前正在执行的 native 函数的闭包作用域（无则 nullptr）。
+    // native 快路径不再为其创建 execScope，捕获值须经此取 closureScope，
+    // 不能再用 current()->parent()（那会落到调用方作用域）。
+    virtual Scope* currentClosureScope() const = 0;
 
     // —— 调用结果瞬态根 ——
     // invoke 把返回值登记到调用方作用域，以跨被调 execScope 析构保活。

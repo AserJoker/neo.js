@@ -395,6 +395,7 @@ public:
 
     // 函数调用
     Value* call(Value* fn, Value* thisArg, size_t argc, Value* argv[]) override;
+    Scope* currentClosureScope() const override;
     void noteReturnRoot(Value* v, Scope* scope) override;
     void takeReturnRoot(Value* v) override;
     Value* construct(Value* fn, size_t argc, Value* argv[]) override;

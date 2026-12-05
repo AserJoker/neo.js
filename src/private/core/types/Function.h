@@ -127,6 +127,9 @@ public:
     // 是否为 async native 函数：call 以协程阶段机运行并返回 Promise。
     // 不可构造、无 prototype 属性（与 async 函数一致）。
     bool asyncNative = false;
+    // native 调用是否需要独立执行作用域（默认 true）。纯函数式 native
+    // 可置 false 走快路径。
+    bool needsExecScope = true;
     // 是否为 script async 函数：call 以 VM 协程运行并返回 Promise。
     // await 产生 Interrupt(Await)；不可构造、无 prototype 属性。
     bool asyncScript = false;

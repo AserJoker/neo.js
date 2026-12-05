@@ -343,8 +343,7 @@ std::shared_ptr<WaitQueue> waitQueueFor(const void* block, size_t offset) {
 
 // 读取 native 函数闭包作用域中的捕获值。
 Value* capturedValue(IContext* ctx, const char* name) {
-    Scope* cur = ctx->current();
-    Scope* closure = cur != nullptr ? cur->parent() : nullptr;
+    Scope* closure = ctx->currentClosureScope();
     return closure != nullptr ? closure->lookup(name) : nullptr;
 }
 

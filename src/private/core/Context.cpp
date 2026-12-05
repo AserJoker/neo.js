@@ -1058,6 +1058,14 @@ void Context::unpinArgs(size_t argc, Value** args) {
     }
 }
 
+Scope* Context::currentClosureScope() const {
+    if (currentFunction_ == nullptr ||
+        currentFunction_->type()->kind() != TypeKind::Function) {
+        return nullptr;
+    }
+    return static_cast<FunctionData*>(currentFunction_->data())->closureScope;
+}
+
 void Context::noteReturnRoot(Value* v, Scope* scope) {
     pendingReturnValue_ = v;
     pendingReturnScope_ = scope;
@@ -2051,6 +2059,7 @@ Value* Context::createNativeFunction(NativeFn fn, size_t minArgc, std::string_vi
     }
     d->constructible = opts.constructible && !opts.asyncNative;
     d->asyncNative = opts.asyncNative;
+    d->needsExecScope = opts.needsExecScope;
     d->isClassConstructor = opts.isClassConstructor;
     d->homeObject = opts.homeObject;
     d->ownerClass = opts.ownerClass;

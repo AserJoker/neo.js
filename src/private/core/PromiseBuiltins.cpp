@@ -35,11 +35,9 @@ namespace neo::core {
 namespace {
 
 // —— 闭包取值 ——
-// invokeNative 为每次调用新建 execScope（parent = 函数 closureScope），
-// 故 current()->parent() 即当前 native 函数的闭包作用域。
+// native 快路径不再建 execScope，捕获值须从当前函数的 closureScope 取。
 Value* captured(IContext* ctx, const char* name) {
-    Scope* cur = ctx->current();
-    Scope* closure = cur != nullptr ? cur->parent() : nullptr;
+    Scope* closure = ctx->currentClosureScope();
     return closure != nullptr ? closure->lookup(name) : nullptr;
 }
 

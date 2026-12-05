@@ -536,6 +536,8 @@ bool defineMethod(IContext* ctx, Value* target, const char* name, NativeFn fn,
     FunctionCreateOptions opts;
     opts.constructible = false;
     opts.hasPrototypeProperty = false;
+    // 纯函数式内建：this 走参数、无 arguments/命名绑定，无需 execScope。
+    opts.needsExecScope = false;
     Value* f = ctx->createNativeFunction(fn, minArgc, {}, opts);
     if (f == ctx->oomValue()) return false;
     ctx->setFunctionName(f, name);

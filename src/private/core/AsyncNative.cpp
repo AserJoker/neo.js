@@ -22,8 +22,7 @@ namespace {
 
 // 取当前 native 函数闭包作用域里的捕获值（与 AsyncGeneratorBuiltins 同模式）。
 Value* captured(IContext* ctx, const char* name) {
-    Scope* cur = ctx->current();
-    Scope* closure = cur != nullptr ? cur->parent() : nullptr;
+    Scope* closure = ctx->currentClosureScope();
     return closure != nullptr ? closure->lookup(name) : nullptr;
 }
 
