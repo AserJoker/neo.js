@@ -1106,7 +1106,8 @@ NodePtr Parser::parseImportDeclaration() {
         return nullptr;
     }
 
-    if (!at(TokenKind::Identifier) || current_.text != "from") {
+    if (!at(TokenKind::Identifier) || current_.hasEscape ||
+        current_.text != "from") {
         error(current_.start, "Expected 'from'");
         return nullptr;
     }
@@ -1191,7 +1192,8 @@ NodePtr Parser::parseImportSpecifier() {
     if (imported == nullptr) return nullptr;
 
     NodePtr local;
-    if (at(TokenKind::Identifier) && current_.text == "as") {
+    if (at(TokenKind::Identifier) && !current_.hasEscape &&
+        current_.text == "as") {
         advance();  // 'as'
         local = parseIdentifier();
         if (local == nullptr) return nullptr;
@@ -1222,7 +1224,8 @@ NodePtr Parser::parseImportDefaultSpecifier() {
 NodePtr Parser::parseImportNamespaceSpecifier() {
     const SourceLocation start = current_.start;
     if (!expect(TokenKind::Star, "'*'")) return nullptr;
-    if (!at(TokenKind::Identifier) || current_.text != "as") {
+    if (!at(TokenKind::Identifier) || current_.hasEscape ||
+        current_.text != "as") {
         error(current_.start, "Expected 'as'");
         return nullptr;
     }
@@ -1249,13 +1252,15 @@ NodePtr Parser::parseExportAllDeclaration(SourceLocation start) {
     advance();  // '*'
 
     NodePtr exported;
-    if (at(TokenKind::Identifier) && current_.text == "as") {
+    if (at(TokenKind::Identifier) && !current_.hasEscape &&
+        current_.text == "as") {
         advance();  // 'as'
         exported = parseModuleExportName();
         if (exported == nullptr) return nullptr;
     }
 
-    if (!at(TokenKind::Identifier) || current_.text != "from") {
+    if (!at(TokenKind::Identifier) || current_.hasEscape ||
+        current_.text != "from") {
         error(current_.start, "Expected 'from'");
         return nullptr;
     }
@@ -1284,7 +1289,8 @@ NodePtr Parser::parseExportNamedDeclaration(SourceLocation start) {
 
     if (at(TokenKind::LeftBrace)) {
         if (!parseExportSpecifiers(specifiers)) return nullptr;
-        if (at(TokenKind::Identifier) && current_.text == "from") {
+        if (at(TokenKind::Identifier) && !current_.hasEscape &&
+            current_.text == "from") {
             advance();  // 'from'
             if (!at(TokenKind::StringLiteral)) {
                 error(current_.start, "Expected module source");
@@ -1344,7 +1350,8 @@ NodePtr Parser::parseExportSpecifier() {
     if (local == nullptr) return nullptr;
 
     NodePtr exported;
-    if (at(TokenKind::Identifier) && current_.text == "as") {
+    if (at(TokenKind::Identifier) && !current_.hasEscape &&
+        current_.text == "as") {
         advance();  // 'as'
         exported = parseModuleExportName();
         if (exported == nullptr) return nullptr;
