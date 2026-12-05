@@ -9,6 +9,7 @@
 
 #include "core/GlobalFunctionBuiltins.h"
 
+#include "infra/PerfProbe.h"
 #include "core/ErrorKind.h"
 #include "core/IContext.h"
 #include "core/IType.h"
@@ -31,6 +32,8 @@
 namespace neo::core {
 
 namespace {
+
+NEO_PERF_SLOT(decode_uri);
 
 double nanValue() { return std::numeric_limits<double>::quiet_NaN(); }
 
@@ -319,6 +322,7 @@ int hexValue(unsigned char c) {
 // decodeURI / decodeURIComponent 共用；preserveReserved 为 true 时保留
 // 解码后属于保留字符的原始百分号序列。
 Value* decodeUri(IContext* ctx, size_t argc, Value* argv[], bool preserveReserved) {
+    NEO_PERF_SCOPE(decode_uri);
     Value* text = stringArg(ctx, argc, argv, 0);
     if (detail::isErrorValue(text)) return text;
     std::string_view s = static_cast<StringData*>(text->data())->value;

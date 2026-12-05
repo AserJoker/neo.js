@@ -33,6 +33,7 @@ namespace neo::vm {
 
 NEO_PERF_SLOT(vm_instructions);
 NEO_PERF_SLOT(vm_run);
+NEO_PERF_SLOT(binary_slow);
 
 #if defined(NEO_PERF_PROBE)
 namespace {
@@ -1766,7 +1767,7 @@ Value* VM::storeRefValue(Value* base, bool isWith, bool hasSlot,
         // 对象环境记录 SetMutableBinding（§9.1.1.4.5）步骤 2：写入前先
         // HasProperty。属性在解析后消失时，严格模式抛 ReferenceError，
         // 宽松模式静默忽略（不得在对象上重新创建属性）。
-        Value* key = ctx_->createString(name);
+        Value* key = ctx_->createKeyString(name);
         if (key == ctx_->oomValue()) return fail(key);
         Value* has = ctx_->hasProperty(base, key);
         if (detail::isErrorValue(has)) return fail(has);
@@ -1785,7 +1786,7 @@ Value* VM::storeRefValue(Value* base, bool isWith, bool hasSlot,
         // 解析阶段已确认既非 with 绑定也非声明式绑定：只剩全局对象记录或
         // 未声明。直接写全局对象，避免再次沿作用域链解析而重复触发 with
         // 代理的 HasBinding（InitializeReferencedBinding 复用已捕获引用）。
-        Value* key = ctx_->createString(name);
+        Value* key = ctx_->createKeyString(name);
         if (key == ctx_->oomValue()) return fail(key);
         Value* has = ctx_->hasProperty(ctx_->globalObject(), key);
         if (detail::isErrorValue(has)) return fail(has);
@@ -1845,7 +1846,7 @@ Value* VM::opLoadWithRef() {
     const bool slotRef = detail::toBoolean(hasSlot);
     Value* result = nullptr;
     if (withRef) {
-        Value* key = ctx_->createString(*name);
+        Value* key = ctx_->createKeyString(*name);
         if (key == ctx_->oomValue()) return fail(key);
         // GetBindingValue（§9.1.1.2.6）：引用解析与取值之间属性可能已被
         // 删除（例如 @@unscopables getter）。严格模式抛 ReferenceError，
@@ -1898,7 +1899,7 @@ Value* VM::opLoadWithRefMethod() {
     // WithBaseObject（§9.1.1.2.1）：命中 with 对象时 this 为该对象。
     Value* thisArg = ctx_->createUndefined();
     if (withRef) {
-        Value* key = ctx_->createString(*name);
+        Value* key = ctx_->createKeyString(*name);
         if (key == ctx_->oomValue()) return fail(key);
         Value* has = ctx_->hasProperty(base, key);
         if (detail::isErrorValue(has)) return fail(has);
@@ -2427,7 +2428,11 @@ Value* VM::binary(BinaryOperator op) {
                 break;
         }
     }
-    Value* result = ctx_->binaryOp(op, left, right);
+    Value* result;
+    {
+        NEO_PERF_SCOPE(binary_slow);
+        result = ctx_->binaryOp(op, left, right);
+    }
     if (detail::isErrorValue(result)) return fail(result);
     // Interrupt 是控制流信号（协程/异步挂起），原样交给外部消费。
     if (detail::isInterruptValue(result)) return result;
@@ -3287,7 +3292,7 @@ Value* VM::opResolveRef() {
     const bool hasSlot = slot != nullptr;
     bool resolvable = hasSlot;
     if (!resolvable) {
-        Value* key = ctx_->createString(*name);
+        Value* key = ctx_->createKeyString(*name);
         if (key == ctx_->oomValue()) return fail(key);
         Value* has = ctx_->hasProperty(ctx_->globalObject(), key);
         if (detail::isErrorValue(has)) return fail(has);

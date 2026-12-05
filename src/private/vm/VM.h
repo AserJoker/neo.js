@@ -22,6 +22,7 @@
 #define NEO_VM_VM_H
 
 #include "core/CallStack.h"
+#include "core/IContext.h"
 #include "core/IGCEngine.h"
 #include "core/IImmediateFactory.h"
 #include "core/OperatorKind.h"
@@ -81,6 +82,9 @@ public:
     // 栈持有每个元素一个 pinRef（「栈引用」）：GC 不感知栈，栈值靠 pinRef 存活。
     void push(neo::core::Value* value) {
         if (value != nullptr) value->pinRefInc();
+        // 调用结果已由栈引用接管：摘除 invoke 在调用方作用域登记的那一个
+        // 瞬态根，避免长寿命作用域无限累积调用结果（GC 标记集膨胀）。
+        if (ctx_ != nullptr) ctx_->takeReturnRoot(value);
         stack_.push_back(value);
     }
 

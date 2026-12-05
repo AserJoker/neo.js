@@ -876,6 +876,67 @@ inline Value* propertyKeyString(IContext* ctx, Value* key, std::string& out) {
     return nullptr;
 }
 
+// 字符串原始值的 length/索引读取快路径：命中直接返回结果，未命中返回 nullptr
+// 走通用 ToObject 路径。避免为每次 `str[i]` 创建临时包装对象与属性键字符串。
+// 索引/length 是 String exotic 的自有属性，命中时必然遮蔽原型链，语义等价。
+inline Value* fastStringPrimitiveGet(IContext* ctx, Value* self, Value* key) {
+    const std::string& s = static_cast<StringData*>(self->data())->value;
+    bool wantLength = false;
+    bool wantIndex = false;
+    uint32_t index = 0;
+    const TypeKind kk = key->type()->kind();
+    if (kk == TypeKind::Number) {
+        const double n = numberValue(key);
+        // 仅处理 [0, 2^32-1) 的整数；其余（含 NaN/Infinity/负数）回落通用路径。
+        if (!(n >= 0.0 && n <= 4294967294.0)) return nullptr;
+        const uint32_t u = static_cast<uint32_t>(n);
+        if (static_cast<double>(u) != n) return nullptr;
+        wantIndex = true;
+        index = u;
+    } else if (kk == TypeKind::String) {
+        const std::string& kv = static_cast<StringData*>(key->data())->value;
+        if (kv == "length") {
+            wantLength = true;
+        } else if (parseArrayIndex(kv, index)) {
+            wantIndex = true;
+        } else {
+            return nullptr;
+        }
+    } else {
+        return nullptr;
+    }
+
+    size_t i = 0;
+    uint32_t unitIndex = 0;
+    while (i < s.size()) {
+        size_t next = i;
+        uint32_t cp = 0;
+        if (!unicode::decodeCodePoint(s, next, cp)) {
+            cp = static_cast<unsigned char>(s[i]);
+            next = i + 1;
+        }
+        const uint32_t units = cp > 0xFFFF ? 2 : 1;
+        if (wantIndex && index < unitIndex + units) {
+            uint16_t unit;
+            if (units == 2) {
+                const uint32_t v = cp - 0x10000;
+                unit = static_cast<uint16_t>(
+                    index == unitIndex ? 0xD800 + (v >> 10) : 0xDC00 + (v & 0x3FF));
+            } else {
+                unit = static_cast<uint16_t>(cp);
+            }
+            std::string out;
+            unicode::encodeCodePoint(unit, out);
+            return ctx->createString(out);
+        }
+        unitIndex += units;
+        i = next;
+    }
+    if (wantLength) return ctx->createNumber(static_cast<double>(unitIndex));
+    // 索引越界：原型链上可能有同名属性，交回通用路径。
+    return nullptr;
+}
+
 // —— 非对象类型属性操作（ADR-018）——
 // 原始值的属性读取先 ToObject（ES2024 §7.1.18）——包装成临时对象后走对象查找，
 // 使 "abc".length / (1).toString() 这类写法可用；写入/定义仍返回 Exception
@@ -887,6 +948,9 @@ inline Value* primitiveGetProperty(IContext* ctx, Value* self, Value* key) {
     if (k == TypeKind::Undefined || k == TypeKind::Null) {
         return typeError(ctx, "Cannot read properties of " +
                                   std::string(self->type()->name()));
+    }
+    if (k == TypeKind::String) {
+        if (Value* fast = fastStringPrimitiveGet(ctx, self, key)) return fast;
     }
     Value* wrapper = ctx->createPrimitiveWrapper(self);
     if (wrapper->type()->kind() == TypeKind::Exception) return wrapper;

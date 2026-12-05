@@ -50,17 +50,6 @@ struct ValueCreationStats {
     std::array<uint64_t, kTypeKindCount> byKind{};
 };
 
-// 透明哈希：字面量字符串索引可直接用 string_view 查找，避免每次构造临时 string。
-struct TransparentStringHash {
-    using is_transparent = void;
-    size_t operator()(std::string_view s) const noexcept {
-        return std::hash<std::string_view>{}(s);
-    }
-    size_t operator()(const std::string& s) const noexcept {
-        return std::hash<std::string_view>{}(s);
-    }
-};
-
 class Context : public IContext, public IImmediateFactory {
     // 线程亲和（多线程模型）：Context/Scope/Value/GC 只允许在创建线程访问。
     // 跨线程只允许经过 MessageQueue 传递序列化消息。
@@ -97,6 +86,9 @@ class Context : public IContext, public IImmediateFactory {
     Scope* evalVarScope_ = nullptr;
     // 当前构造调用的 new.target（ADR-047）：Context::construct 保存/恢复。
     Value* newTarget_ = nullptr;
+    // 最近一次 invoke 返回值及其登记的作用域（见 noteReturnRoot/takeReturnRoot）。
+    Value* pendingReturnValue_ = nullptr;
+    Scope* pendingReturnScope_ = nullptr;
     // 调用栈（ADR-037）：纯展示信息，与 Scope 链无关。栈顶在末尾。
     // 用 std::string 存帧，内存走宿主堆而非 IAllocator——调用栈是诊断信息，
     // 不应在 OOM 时因 Engine 配额耗尽而无法记录。
@@ -403,6 +395,8 @@ public:
 
     // 函数调用
     Value* call(Value* fn, Value* thisArg, size_t argc, Value* argv[]) override;
+    void noteReturnRoot(Value* v, Scope* scope) override;
+    void takeReturnRoot(Value* v) override;
     Value* construct(Value* fn, size_t argc, Value* argv[]) override;
     Value* construct(Value* fn, Value* newTarget, size_t argc, Value* argv[]) override;
     Value* constructSuper(Value* superCtor, Value* newTarget, size_t argc,

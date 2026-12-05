@@ -9,6 +9,7 @@
 
 #include "core/StringBuiltins.h"
 
+#include "infra/PerfProbe.h"
 #include "core/IContext.h"
 #include "core/IType.h"
 #include "core/Scope.h"
@@ -32,6 +33,8 @@
 namespace neo::core {
 
 namespace {
+
+NEO_PERF_SLOT(from_char_code);
 
 constexpr size_t kNotFound = std::numeric_limits<size_t>::max();
 
@@ -622,6 +625,7 @@ Value* stringToLocaleUpperCase(IContext* ctx, Value* self, size_t, Value*[]) {
 
 // String.fromCharCode(...codes)（ES2024 §22.1.2.1）：每个参数 ToUint16。
 Value* stringFromCharCode(IContext* ctx, Value*, size_t argc, Value* argv[]) {
+    NEO_PERF_SCOPE(from_char_code);
     std::vector<uint16_t> units;
     units.reserve(argc);
     for (size_t i = 0; i < argc; ++i) {

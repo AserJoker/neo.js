@@ -50,10 +50,10 @@ void Scope::destroySelf() {
 }
 
 Value* Scope::lookup(std::string_view name) const {
-    auto it = namedValues_.find(std::string(name));
+    auto it = namedValues_.find(name);
     if (it != namedValues_.end()) return it->second.value;
 
-    auto wit = withBindings_.find(std::string(name));
+    auto wit = withBindings_.find(name);
     if (wit != withBindings_.end()) {
         // with 属性绑定：读取时实时解析，属性被重新赋值后仍能看到新值。
         // 属性可能已被删除或被 @@unscopables 排除：此时该名字不再是本环境
@@ -67,7 +67,7 @@ Value* Scope::lookup(std::string_view name) const {
         return context_->getProperty(wit->second.withObject, wit->second.key);
     }
 
-    auto iit = importBindings_.find(std::string(name));
+    auto iit = importBindings_.find(name);
     if (iit == importBindings_.end()) return nullptr;
     // 导入绑定：直接返回导出方共享槽位的当前值。
     return iit->second;
@@ -77,13 +77,13 @@ bool Scope::getImportBindingChain(std::string_view name, Value*& slot) const {
     const Scope* s = this;
     while (s != nullptr) {
         // 直接/with 绑定优先：一旦遇到，导入绑定被遮蔽。
-        if (s->namedValues_.find(std::string(name)) != s->namedValues_.end()) {
+        if (s->namedValues_.find(name) != s->namedValues_.end()) {
             return false;
         }
-        if (s->withBindings_.find(std::string(name)) != s->withBindings_.end()) {
+        if (s->withBindings_.find(name) != s->withBindings_.end()) {
             return false;
         }
-        auto it = s->importBindings_.find(std::string(name));
+        auto it = s->importBindings_.find(name);
         if (it != s->importBindings_.end()) {
             slot = it->second;
             return true;
@@ -104,12 +104,12 @@ bool Scope::getWithBindingChain(std::string_view name, Value*& withObject,
     const Scope* s = this;
     while (s != nullptr) {
         // 直接绑定遮蔽 with 对象。
-        if (s->namedValues_.find(std::string(name)) != s->namedValues_.end()) {
+        if (s->namedValues_.find(name) != s->namedValues_.end()) {
             return false;
         }
         // 已捕获的 with 属性绑定：仍须按运行期 HasBinding 判定（属性可能
         // 在闭包创建后才加入、或随后被删除/被 @@unscopables 排除）。
-        auto it = s->withBindings_.find(std::string(name));
+        auto it = s->withBindings_.find(name);
         if (it != s->withBindings_.end()) {
             bool bound = false;
             Value* err = context_ != nullptr
@@ -126,13 +126,13 @@ bool Scope::getWithBindingChain(std::string_view name, Value*& withObject,
             continue;
         }
         // 导入绑定同样遮蔽 with 对象。
-        if (s->importBindings_.find(std::string(name)) != s->importBindings_.end()) {
+        if (s->importBindings_.find(name) != s->importBindings_.end()) {
             return false;
         }
         // 动态 WithScope：对象真正绑定该名字（考虑 @@unscopables）时捕获。
         Value* obj = s->withObject();
         if (obj != nullptr && context_ != nullptr) {
-            Value* k = context_->createString(name);
+            Value* k = context_->createKeyString(name);
             if (k == context_->oomValue()) return false;
             bool bound = false;
             Value* err = resolveWithBinding(context_, obj, k, bound);
@@ -151,14 +151,14 @@ bool Scope::withBindingCaptureChain(std::string_view name, Value*& withObject,
                                     Value*& key) const {
     for (const Scope* s = this; s != nullptr; s = s->parent_) {
         // 内层直接/导入绑定先于 with：该名字不由 with 解析。
-        if (s->namedValues_.find(std::string(name)) != s->namedValues_.end()) {
+        if (s->namedValues_.find(name) != s->namedValues_.end()) {
             return false;
         }
-        if (s->importBindings_.find(std::string(name)) != s->importBindings_.end()) {
+        if (s->importBindings_.find(name) != s->importBindings_.end()) {
             return false;
         }
         // 已捕获的 with 绑定：沿用其对象与键。
-        auto it = s->withBindings_.find(std::string(name));
+        auto it = s->withBindings_.find(name);
         if (it != s->withBindings_.end()) {
             withObject = it->second.withObject;
             key = it->second.key;
@@ -167,7 +167,7 @@ bool Scope::withBindingCaptureChain(std::string_view name, Value*& withObject,
         // 动态 WithScope：即使当前没有该属性也捕获，运行期再按 HasBinding 判定。
         if (Value* obj = s->withObject()) {
             if (context_ == nullptr) return false;
-            Value* k = context_->createString(name);
+            Value* k = context_->createKeyString(name);
             if (k == context_->oomValue()) return false;
             withObject = obj;
             key = k;
@@ -180,7 +180,7 @@ bool Scope::withBindingCaptureChain(std::string_view name, Value*& withObject,
 Value* Scope::withBindingLookup(std::string_view name, Value*& withObject,
                                 Value*& key, bool& bound) const {
     bound = false;
-    auto it = withBindings_.find(std::string(name));
+    auto it = withBindings_.find(name);
     if (it != withBindings_.end()) {
         if (context_ == nullptr) return nullptr;
         Value* err = resolveWithBinding(context_, it->second.withObject,
@@ -194,7 +194,7 @@ Value* Scope::withBindingLookup(std::string_view name, Value*& withObject,
     }
     if (Value* obj = this->withObject()) {
         if (context_ == nullptr) return nullptr;
-        Value* k = context_->createString(name);
+        Value* k = context_->createKeyString(name);
         if (k == context_->oomValue()) return k;
         Value* err = resolveWithBinding(context_, obj, k, bound);
         if (err != nullptr) return err;
@@ -220,7 +220,7 @@ Scope::StoreOutcome Scope::store(IContext* ctx, std::string_view name,
                                  Value* source, Value*& result) {
     // 闭包捕获的 with 属性：写入实时走 setProperty。属性已不存在或被
     // @@unscopables 排除时，交给外层作用域处理（对象环境记录 SetMutableBinding）。
-    auto it = withBindings_.find(std::string(name));
+    auto it = withBindings_.find(name);
     if (it != withBindings_.end()) {
         bool bound = false;
         Value* err = resolveWithBinding(ctx, it->second.withObject,
@@ -250,14 +250,20 @@ Value* GlobalScope::lookup(std::string_view name) const {
     if (value != nullptr) return value;
     IContext* ctx = context();
     if (ctx == nullptr || globalObject_ == nullptr) return nullptr;
-    Value* key = ctx->createString(name);
+    // 键只作只读查找：复用按名字缓存的共享只读 Value，避免每次全局读取
+    // 都新建并登记一个字符串（热路径上开销显著）。
+    Value* key = ctx->createKeyString(name);
     if (key == ctx->oomValue()) return key;
-    // 对象环境记录用 HasProperty（含原型链），不能用 getProperty 是否为
-    // undefined 判断——`undefined` 属性本身的值就是 undefined。
+    // 常见情况是属性存在且值非 undefined：一次 Get 即可判定并取值，
+    // 省掉 HasProperty。仅当结果为 undefined 时才需再区分“属性不存在”
+    // 与“属性值恰为 undefined”。
+    Value* result = ctx->getProperty(globalObject_, key);
+    if (detail::isErrorValue(result)) return result;
+    if (result->type()->kind() != TypeKind::Undefined) return result;
     Value* has = ctx->hasProperty(globalObject_, key);
     if (detail::isErrorValue(has)) return has;
     if (!detail::toBoolean(has)) return nullptr;
-    return ctx->getProperty(globalObject_, key);
+    return result;
 }
 
 Scope::StoreOutcome GlobalScope::store(IContext* ctx, std::string_view name,
@@ -266,14 +272,15 @@ Scope::StoreOutcome GlobalScope::store(IContext* ctx, std::string_view name,
     if (bindingKind(name) != BindingKind::None) return StoreOutcome::NotFound;
     // 严格模式下给不存在的全局属性赋值是 ReferenceError（§9.1.1.4.5
     // SetMutableBinding 把 S=true 传给对象记录），交给 Context::store 的
-    // strict 兜底统一报错。
-    Value* has = ctx->hasProperty(globalObject_, name);
-    if (detail::isErrorValue(has)) {
-        result = has;
-        return StoreOutcome::Error;
-    }
-    if (!detail::toBoolean(has) && ctx->hasFlag("strict")) {
-        return StoreOutcome::NotFound;
+    // strict 兜底统一报错。宽松模式无需先 HasProperty：属性不存在时 Set
+    // 会直接创建（省掉一次全局对象查找）。
+    if (ctx->hasFlag("strict")) {
+        Value* has = ctx->hasProperty(globalObject_, name);
+        if (detail::isErrorValue(has)) {
+            result = has;
+            return StoreOutcome::Error;
+        }
+        if (!detail::toBoolean(has)) return StoreOutcome::NotFound;
     }
     result = ctx->setProperty(globalObject_, name, source);
     return detail::isErrorValue(result) ? StoreOutcome::Error
@@ -298,7 +305,7 @@ WithScope::WithScope(Scope* parent, infra::IAllocator* alloc, IContext* context,
 Value* WithScope::lookup(std::string_view name) const {
     IContext* ctx = context();
     if (ctx != nullptr) {
-        Value* key = ctx->createString(name);
+        Value* key = ctx->createKeyString(name);
         if (key == ctx->oomValue()) return key;
         bool bound = false;
         Value* err = resolveWithBinding(ctx, withObject_, key, bound);
@@ -311,7 +318,7 @@ Value* WithScope::lookup(std::string_view name) const {
 Value* WithScope::withBindingObject(std::string_view name) const {
     IContext* ctx = context();
     if (ctx == nullptr) return nullptr;
-    Value* key = ctx->createString(name);
+    Value* key = ctx->createKeyString(name);
     if (key == ctx->oomValue()) return key;
     bool bound = false;
     Value* err = resolveWithBinding(ctx, withObject_, key, bound);
@@ -321,7 +328,7 @@ Value* WithScope::withBindingObject(std::string_view name) const {
 
 Scope::StoreOutcome WithScope::store(IContext* ctx, std::string_view name,
                                      Value* source, Value*& result) {
-    Value* key = ctx->createString(name);
+    Value* key = ctx->createKeyString(name);
     if (key == ctx->oomValue()) {
         result = key;
         return StoreOutcome::Error;

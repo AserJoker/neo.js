@@ -50,6 +50,26 @@ namespace neo::core {
 
 class IContext;
 
+// 透明字符串哈希/相等：让 unordered_map/set 直接用 string_view 查找，
+// 避免每次标识符解析都构造一个临时 std::string（热路径开销显著）。
+// 两个重载统一走 string_view 哈希，保证 string 与 string_view 的哈希一致。
+struct TransparentStringHash {
+    using is_transparent = void;
+    std::size_t operator()(std::string_view s) const noexcept {
+        return std::hash<std::string_view>{}(s);
+    }
+    std::size_t operator()(const std::string& s) const noexcept {
+        return std::hash<std::string_view>{}(s);
+    }
+};
+
+struct TransparentStringEqual {
+    using is_transparent = void;
+    bool operator()(std::string_view a, std::string_view b) const noexcept {
+        return a == b;
+    }
+};
+
 class Scope {
 public:
     // 命名绑定（环境记录条目）。
@@ -90,12 +110,19 @@ private:
     // 在本作用域创建的函数对象（非拥有，已在 values_ 中保活）。直接 eval
     // 引入 var 时据此回溯链接闭包环境，使其看到后加入的绑定。
     std::vector<Value*> closures_;
-    std::unordered_map<std::string, Binding> namedValues_; // 命名绑定（借用 Value）
+    std::unordered_map<std::string, Binding, TransparentStringHash,
+                       TransparentStringEqual>
+        namedValues_;  // 命名绑定（借用 Value）
     // 导入绑定：本地名字别名到导出方的同一个 Value* 槽位（只读）。
     // 槽位由导出方模块作用域持有；本作用域登记到 values_ 保活。
-    std::unordered_map<std::string, Value*> importBindings_;
-    std::unordered_map<std::string, WithBinding> withBindings_;          // with 属性捕获
-    std::unordered_set<std::string> flags_;                // 作用域标注（如 "strict"）
+    std::unordered_map<std::string, Value*, TransparentStringHash,
+                       TransparentStringEqual>
+        importBindings_;
+    std::unordered_map<std::string, WithBinding, TransparentStringHash,
+                       TransparentStringEqual>
+        withBindings_;  // with 属性捕获
+    std::unordered_set<std::string, TransparentStringHash, TransparentStringEqual>
+        flags_;  // 作用域标注（如 "strict"）
 
     // —— 动态作用域（运行时闭包链）——
     // captureRef_：Environment 模式闭包对定义点环境链的 pin 计数。> 0 表示本作用域
@@ -302,6 +329,16 @@ public:
         return false;
     }
 
+    // 移除最近一次 add 的登记（O(1)）：仅当 v 恰为 values_ 末尾时生效。
+    // 用于「调用结果先登记到调用方作用域保活、随即由调用方接管」的瞬态根：
+    // 调用方接管后立即摘除，避免长寿命作用域无限累积调用结果。
+    bool removeLast(Value* v) {
+        if (values_.empty() || values_.back() != v) return false;
+        values_.pop_back();
+        v->scopeRefDec();
+        return true;
+    }
+
     // 绑定名字→Value（借用，不影响可达性；Value 需先 add 跟踪）。
     // 重名绑定覆盖旧条目（同时清除同名间接绑定）。
     void bind(std::string_view name, Value* v, bool mutableBinding = true) {
@@ -328,12 +365,12 @@ public:
 
     // 本作用域的直接绑定条目（不解析 parent，不触发 TDZ）。
     Binding* lookupBinding(std::string_view name) {
-        auto it = namedValues_.find(std::string(name));
+        auto it = namedValues_.find(name);
         return it == namedValues_.end() ? nullptr : &it->second;
     }
 
     const Binding* lookupBinding(std::string_view name) const {
-        auto it = namedValues_.find(std::string(name));
+        auto it = namedValues_.find(name);
         return it == namedValues_.end() ? nullptr : &it->second;
     }
 
@@ -355,7 +392,7 @@ public:
     // 删除本作用域的可删除绑定（eval 新建的 var/函数）。非可删除绑定或
     // 不存在时返回 false，调用方继续沿链查找。
     bool deleteBinding(std::string_view name) {
-        auto it = namedValues_.find(std::string(name));
+        auto it = namedValues_.find(name);
         if (it == namedValues_.end() || !it->second.deletable) return false;
         namedValues_.erase(it);
         return true;
@@ -416,13 +453,25 @@ public:
 
     // 本作用域内绑定种类（不解析、不查 parent）。
     BindingKind bindingKind(std::string_view name) const {
-        if (namedValues_.find(std::string(name)) != namedValues_.end()) {
+        if (namedValues_.find(name) != namedValues_.end()) {
             return BindingKind::Direct;
         }
-        if (withBindings_.find(std::string(name)) != withBindings_.end()) {
+        if (withBindings_.find(name) != withBindings_.end()) {
             return BindingKind::With;
         }
-        if (importBindings_.find(std::string(name)) != importBindings_.end()) {
+        if (importBindings_.find(name) != importBindings_.end()) {
+            return BindingKind::Import;
+        }
+        return BindingKind::None;
+    }
+
+    // 仅判定间接绑定（with/import），不查直接绑定。调用方通常已先用
+    // lookupBinding 排除了直接绑定，可省掉一次 namedValues_ 查找。
+    BindingKind indirectBindingKind(std::string_view name) const {
+        if (withBindings_.find(name) != withBindings_.end()) {
+            return BindingKind::With;
+        }
+        if (importBindings_.find(name) != importBindings_.end()) {
             return BindingKind::Import;
         }
         return BindingKind::None;
@@ -472,7 +521,7 @@ public:
 
     // 本作用域是否标注了 name（不查 parent）
     bool hasFlag(std::string_view name) const {
-        return flags_.find(std::string(name)) != flags_.end();
+        return flags_.find(name) != flags_.end();
     }
 
     // 沿 parent 链向上查找标注（本作用域找不到则查 parent，递归到 global）

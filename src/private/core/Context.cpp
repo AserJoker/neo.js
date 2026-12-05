@@ -107,6 +107,12 @@
 namespace neo::core {
 
 NEO_PERF_SLOT(scope_push);
+NEO_PERF_SLOT(scope_pop);
+NEO_PERF_SLOT(create_string);
+NEO_PERF_SLOT(create_eph_string);
+NEO_PERF_SLOT(get_property);
+NEO_PERF_SLOT(ctx_load);
+NEO_PERF_SLOT(ctx_store);
 
 Context::Context(infra::IAllocator* alloc, infra::Console* console,
                  infra::IClock* clock, const NJS_IntlBackend* intl)
@@ -488,7 +494,7 @@ Context::~Context() {
 }
 
 Scope* Context::pushNewScope(Scope* parent) {
-    NEO_PERF_COUNT(scope_push);
+    NEO_PERF_SCOPE(scope_push);
     void* p = alloc_->alloc(sizeof(Scope));
     if (p == nullptr) return nullptr;
     Scope* s = new (p) Scope(parent, alloc_, this);
@@ -523,6 +529,7 @@ Value* Context::pushWithScope(Value* obj, Scope** outScope, bool checkStrict) {
 }
 
 void Context::popScope() {
+    NEO_PERF_SCOPE(scope_pop);
     // root/global 不可 pop（模块根与全局是持久作用域）
     if (current_ == root_ || current_ == global_) return;
     // current 的 parent 即调用栈下一层
@@ -843,6 +850,7 @@ IData* Context::internStringData(std::string_view s) {
 }
 
 Value* Context::createEphemeralString(std::string_view s) {
+    NEO_PERF_SCOPE(create_eph_string);
     return createEphemeral(getStringType(), internStringData(s));
 }
 
@@ -904,6 +912,7 @@ Value* Context::createBigInt(const neo::bigint::BigInt& value,
 }
 
 Value* Context::createString(std::string_view s, std::string_view name) {
+    NEO_PERF_SCOPE(create_string);
     return createTracked(getStringType(), internStringData(s), name);
 }
 
@@ -1047,6 +1056,20 @@ void Context::unpinArgs(size_t argc, Value** args) {
     for (size_t i = 0; i < argc; ++i) {
         if (args[i] != nullptr) args[i]->pinRefDec();
     }
+}
+
+void Context::noteReturnRoot(Value* v, Scope* scope) {
+    pendingReturnValue_ = v;
+    pendingReturnScope_ = scope;
+}
+
+void Context::takeReturnRoot(Value* v) {
+    // 只摘除最近一次 invoke 登记的那一个（add 与 removeLast 成对）。
+    // 非末尾（极少见：登记后同作用域又有 add）则保留，安全优先。
+    if (v == nullptr || v != pendingReturnValue_) return;
+    if (pendingReturnScope_ != nullptr) pendingReturnScope_->removeLast(v);
+    pendingReturnValue_ = nullptr;
+    pendingReturnScope_ = nullptr;
 }
 
 Value* Context::call(Value* fn, Value* thisArg, size_t argc, Value* argv[]) {
@@ -3637,6 +3660,7 @@ Value* Context::createError(std::string_view message, std::string_view name,
 // （如 setProperty(obj, "length", createNumber(n))），这些值不在作用域根上，
 // 必须在操作期间显式钉住，否则会在中途被回收成悬垂指针。
 Value* Context::getProperty(Value* obj, Value* key) {
+    NEO_PERF_SCOPE(get_property);
     PinGuard pinObj(obj);
     PinGuard pinKey(key);
     return obj->type()->getProperty(this, obj, key);
@@ -4236,13 +4260,14 @@ Value* Context::initialize(std::string_view name, Value* source) {
 }
 
 Value* Context::load(std::string_view name) {
+    NEO_PERF_SCOPE(ctx_load);
     for (Scope* s = current(); s != nullptr; s = s->parent()) {
         // with 对象环境记录优先于外层绑定（§9.1.1.2）：内层 with 的属性
         // 遮蔽外层同名变量，必须在继续向外查找前解析。
         Value* withObj = s->withBindingObject(name);
         if (withObj != nullptr) {
             if (detail::isErrorValue(withObj)) return withObj;
-            Value* key = createString(name);
+            Value* key = createKeyString(name);
             if (key == oomValue()) return key;
             // HasBinding 已返回 true；GetBindingValue 步骤 2 再查一次
             // HasProperty（属性可能在两次检查间被删除）。
@@ -4271,7 +4296,9 @@ Value* Context::load(std::string_view name) {
             }
             return binding->value;
         }
-        if (s->bindingKind(name) == Scope::BindingKind::Import) {
+        // 直接绑定已由上面 lookupBinding 排除，只需判定间接绑定。
+        const Scope::BindingKind indirect = s->indirectBindingKind(name);
+        if (indirect == Scope::BindingKind::Import) {
             Value* slot = s->lookup(name);
             if (slot != nullptr &&
                 slot->type()->kind() == TypeKind::Uninitialized) {
@@ -4283,7 +4310,7 @@ Value* Context::load(std::string_view name) {
         }
         // 闭包捕获的 with 绑定（不在动态 WithScope 上）：按 GetBindingValue
         // 先 HasProperty 再 Get（HasBinding 已在解析期完成）。
-        if (s->bindingKind(name) == Scope::BindingKind::With) {
+        if (indirect == Scope::BindingKind::With) {
             Value* wobj = nullptr;
             Value* wkey = nullptr;
             bool bound = false;
@@ -4327,7 +4354,7 @@ Value* Context::loadSoft(std::string_view name) {
             }
             return binding->value;
         }
-        if (s->bindingKind(name) == Scope::BindingKind::Import) {
+        if (s->indirectBindingKind(name) == Scope::BindingKind::Import) {
             Value* slot = s->lookup(name);
             if (slot != nullptr &&
                 slot->type()->kind() == TypeKind::Uninitialized) {
@@ -4678,6 +4705,7 @@ Value* Context::storeToSlot(Value* slot, std::string_view name,
 }
 
 Value* Context::store(std::string_view name, Value* source) {
+    NEO_PERF_SCOPE(ctx_store);
     // Exception/Fatal 永远不出现在左右值，提前透传
     if (isErrorValue(source)) return source;
 

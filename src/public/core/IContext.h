@@ -354,6 +354,14 @@ public:
     //       非函数类型返回 Exception("xxx is not a function")。
     virtual Value* call(Value* fn, Value* thisArg, size_t argc, Value* argv[]) = 0;
 
+    // —— 调用结果瞬态根 ——
+    // invoke 把返回值登记到调用方作用域，以跨被调 execScope 析构保活。
+    // VM 把该结果压栈（pinRef）后调用 takeReturnRoot 摘除登记：结果已由
+    // 操作数栈接管，无需再作为长寿命作用域的根无限累积。
+    // 非 VM 调用方（native 内直接 ctx->call）不调用 takeReturnRoot，保留原语义。
+    virtual void noteReturnRoot(Value* v, Scope* scope) = 0;
+    virtual void takeReturnRoot(Value* v) = 0;
+
     // construct: new 操作入口（ADR-034），纯代理
     //   ctx->construct(fn, argc, argv) → fn->type()->construct(this, fn, argc, argv)。
     // 新建 this 对象（原型 = fn.prototype）后以它为 thisArg 调函数；

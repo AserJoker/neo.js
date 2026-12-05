@@ -171,6 +171,7 @@ Value* invokeNativeFunction(IContext* ctx, Value* fn, Value* thisArg, size_t arg
     //    才能保证 pop 销毁 execScope 后 res 仍存活（否则语义上悬垂，仅靠 GC 侥幸不崩）。
     if (res != nullptr) {
         savedCurrent->add(res);
+        ctx->noteReturnRoot(res, savedCurrent);
     }
 
     // 8. 协程挂起：Interrupt(Yield/Await) 且当前在协程恢复中 → 保留 execScope
@@ -344,7 +345,10 @@ Value* invokeScriptFunction(IContext* ctx, Value* fn, Value* thisArg, size_t arg
         }
 
         // 6. 返回值归属调用方作用域（restoreValue 语义）
-        if (res != nullptr) savedCurrent->add(res);
+        if (res != nullptr) {
+            savedCurrent->add(res);
+            ctx->noteReturnRoot(res, savedCurrent);
+        }
         if (outThis != nullptr) *outThis = execScope->thisValue();
 
         // 7. 平衡作用域并恢复调用方
@@ -491,7 +495,10 @@ GeneratorPrelude prepareGeneratorCoroutine(IContext* ctx, Value* fn,
         out.error = res;
         return out;
     }
-    if (res != nullptr) savedCurrent->add(res);
+    if (res != nullptr) {
+        savedCurrent->add(res);
+        ctx->noteReturnRoot(res, savedCurrent);
+    }
     ctx->setCurrentFunctionEnv(savedFunctionEnv);
     ctx->setCurrentFunction(savedFunction);
     while (ctx->current() != d->closureScope) ctx->popScope();
@@ -621,7 +628,10 @@ Value* resumeScriptCoroutine(IContext* ctx, Value* coroutine, Value* sentValue) 
     }
 
     // 4. 完成：销毁执行子树、释放 VM 状态。
-    if (res != nullptr) savedCurrent->add(res);
+    if (res != nullptr) {
+        savedCurrent->add(res);
+        ctx->noteReturnRoot(res, savedCurrent);
+    }
     co->state = CoroutineState::Completed;
     co->yielded = res;
     delete co->vmState;
