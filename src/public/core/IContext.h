@@ -1324,10 +1324,12 @@ public:
     // @@toStringTag = "Module"）。导出属性是活绑定，见 exportBinding。
     virtual Value* createModuleNamespace(std::string_view bindName = {}) = 0;
 
-    // importMeta: 当前正在执行的模块的 import.meta 对象（首次访问时创建并
-    // 缓存在 Module 上）。对象含 url 属性，值为模块 id。非模块上下文返回
-    // undefined（Sema 已禁止该用法，此处仅作防御）。
-    virtual Value* importMeta() = 0;
+    // importMeta: 指定模块（moduleId 为编译期 filename）的 import.meta 对象
+    // （首次访问时创建并缓存在 Module 上）。对象含 url 属性，值为模块 id。
+    // 必须按“代码所属模块”而非当前求值栈顶解析：跨模块函数调用时
+    // import.meta 仍应是函数声明模块的对象（§13.3.12）。
+    // 非模块上下文返回 undefined（Sema 已禁止该用法，此处仅作防御）。
+    virtual Value* importMeta(std::string_view moduleId) = 0;
 
     // exportBinding: 把当前作用域链上的 localName 槽位以 exportName 暴露到
     // exports（模块命名空间对象）。属性直接持有该槽位 Value*，**不 clone**；

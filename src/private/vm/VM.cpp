@@ -3862,7 +3862,7 @@ Value* VM::opNewSpread() {
 }
 
 Value* VM::opImportMeta() {
-    Value* meta = ctx_->importMeta();
+    Value* meta = ctx_->importMeta(code_->moduleId);
     if (detail::isErrorValue(meta)) return fail(meta);
     push(meta);
     return nullptr;

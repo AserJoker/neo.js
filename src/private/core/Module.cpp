@@ -1195,9 +1195,10 @@ Value* Context::settleDynamicImport(Value* promise, const std::string& id) {
     return promise;
 }
 
-Value* Context::importMeta() {
-    if (moduleStack_.empty()) return createUndefined();
-    Module* mod = moduleStack_.back();
+Value* Context::importMeta(std::string_view moduleId) {
+    Module* mod = moduleId.empty() ? nullptr : findModule(std::string(moduleId));
+    if (mod == nullptr && !moduleStack_.empty()) mod = moduleStack_.back();
+    if (mod == nullptr) return createUndefined();
     if (mod->importMeta != nullptr) return mod->importMeta;
 
     // 在模块 root scope 下创建，保证对象从 global 作用域树可达（ADR-044）。
