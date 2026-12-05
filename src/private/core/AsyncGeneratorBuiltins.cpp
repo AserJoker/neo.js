@@ -305,21 +305,31 @@ void resumeBody(IContext* ctx, Value* gen, Value* sent) {
             Value* yielded = ir->value;
             // yield* 委托：载荷是迭代器结果对象，异步生成器须读取其 value
             // 后产出（§15.5.5 步骤 b.vi）；失败时关闭内层迭代器。
-            Value* delegate = nullptr;
             if (ir->delegateResult) {
-                delegate = ir->delegateIterator;
+                Value* delegate = ir->delegateIterator;
                 PinGuard pinDelegate(delegate);
                 yielded = ctx->getProperty(yielded, "value");
                 if (detail::isErrorValue(yielded)) {
-                    closeDelegate(ctx, delegate);
-                    ag->asyncState = AsyncGeneratorState::Completed;
-                    settleReject(ctx, ag, reasonOf(yielded));
-                    asyncGeneratorResumeNext(ctx, gen);
+                    // ? IteratorValue：以 throw completion 注入 yield* 表达式，
+                    // 交给函数体 try/catch；不关闭内层迭代器（skipDelegate）。
+                    Value* intr = ctx->createInterrupt(
+                        InterruptKind::Throw, ag->resumePoint,
+                        asException(ctx, yielded));
+                    if (detail::isInterruptValue(intr)) {
+                        asInterrupt(intr)->skipDelegate = true;
+                    }
+                    resumeBody(ctx, gen, intr);
                     return;
                 }
+                // yield* 委托值不再 Await：手动实现的异步迭代器原样产出其
+                // value；同步迭代器已在 %AsyncFromSyncIterator% 中 Await。
+                ag->asyncState = AsyncGeneratorState::SuspendedYield;
+                settleResolve(ctx, ag, yielded, false);
+                asyncGeneratorResumeNext(ctx, gen);
+                return;
             }
             ag->asyncState = AsyncGeneratorState::AwaitingYield;
-            awaitValue(ctx, gen, yielded, 0, delegate);
+            awaitValue(ctx, gen, yielded, 0, nullptr);
             return;
         }
         if (ir->kind == InterruptKind::Await) {
@@ -334,15 +344,18 @@ void resumeBody(IContext* ctx, Value* gen, Value* sent) {
             asyncGeneratorResumeNext(ctx, gen);
             return;
         }
-        // Return：await 返回值后 resolve {value,true}
-        ag->asyncState = AsyncGeneratorState::AwaitingReturn;
-        awaitValue(ctx, gen, ir->value, 1);
+        // Return：值已在语句处或 AsyncGeneratorAwaitReturn 中 Await 过，
+        // 直接 resolve {value,true}。
+        ag->asyncState = AsyncGeneratorState::Completed;
+        settleResolve(ctx, ag, ir->value, true);
+        asyncGeneratorResumeNext(ctx, gen);
         return;
     }
 
-    // 正常完成：await 返回值后 resolve {value,true}
-    ag->asyncState = AsyncGeneratorState::AwaitingReturn;
-    awaitValue(ctx, gen, res, 1);
+    // 正常完成（隐式结束 / return;）：不 Await，直接 resolve {value,true}。
+    ag->asyncState = AsyncGeneratorState::Completed;
+    settleResolve(ctx, ag, res, true);
+    asyncGeneratorResumeNext(ctx, gen);
 }
 
 // —— 队列驱动 ——

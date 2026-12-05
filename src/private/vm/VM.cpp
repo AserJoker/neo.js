@@ -847,6 +847,10 @@ Value* VM::resume(const VmState& state, Value* sent) {
             // throw 且 done=true：await 后的值作为 yield* 表达式的值。
             clearDelegate();
             push(resolved);
+        } else if (phase == 4) {
+            // 无 return 方法：await 后的 received 值作为返回 completion。
+            clearDelegate();
+            pending = unwindReturn(resolved);
         } else if (phase == 2) {
             pending = delegateReturnResult(resolved);
         } else {
@@ -4079,6 +4083,14 @@ Value* VM::delegateStep(Value* sent) {
         const TypeKind methodKind = method->type()->kind();
         if (methodKind == neo::core::TypeKind::Undefined ||
             methodKind == neo::core::TypeKind::Null) {
+            // §14.4.14 步骤 c.iii.1：异步生成器在返回 completion 前先
+            // Await(received.[[Value]])。
+            if (delegateAsync_) {
+                delegateAwait_ = 4;
+                return awaitDelegate(payload != nullptr
+                                         ? payload
+                                         : ctx_->createUndefined());
+            }
             clearDelegate();
             return unwindReturn(payload);
         }

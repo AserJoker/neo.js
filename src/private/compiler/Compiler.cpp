@@ -689,6 +689,9 @@ void Compiler::compileReturnStatement(const frontend::ReturnStatement& node) {
         tailPosition_ = functionDepth_ > 0 && tailUnsafeDepth_ == 0;
         compileExpression(*node.argument);
         tailPosition_ = false;
+        // async generator 的 `return expr` 在语句处 Await（§13.10.1 步骤 3）；
+        // 隐式完成与 `return;` 不经过 Await。
+        if (asyncGeneratorBody_) code_->awaitValue();
     } else {
         code_->pushUndefined();
     }
@@ -5047,10 +5050,13 @@ void Compiler::compileFunctionObject(const Node& node,
     if (!arrow) inFieldInitializer_ = false;
     // 尾位置上下文按函数边界重置：生成器/async/构造器内不做尾调用。
     const int savedTailUnsafe = tailUnsafeDepth_;
+    const bool savedAsyncGeneratorBody = asyncGeneratorBody_;
     const bool isConstructor = info != nullptr && info->isConstructor;
     tailUnsafeDepth_ = (generator || async || isConstructor) ? 1 : 0;
+    asyncGeneratorBody_ = generator && async;
     compileFunctionBody(params, body, arrow || method, false, !arrow, strict,
                         generator);
+    asyncGeneratorBody_ = savedAsyncGeneratorBody;
     tailUnsafeDepth_ = savedTailUnsafe;
     inFieldInitializer_ = savedInFieldInitializer;
     uint32_t afterBody = code_->here();

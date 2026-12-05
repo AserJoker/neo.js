@@ -346,6 +346,9 @@ private:
     // >0 表示当前位置的 return 不是安全尾位置（待执行 finally / for-of close /
     // 生成器/async/构造器边界）。函数边界会重置该计数。
     int tailUnsafeDepth_ = 0;
+    // 当前函数体是否为 async generator：`return expr` 须在语句处 Await
+    // （§13.10.1 步骤 3），隐式完成/`return;` 则不 Await。
+    bool asyncGeneratorBody_ = false;
     // delete 可选链：短路出口压 true，最外层成员改为 delete_prop。
     bool deleteChain_ = false;
     bool deleteChainTarget_ = false;
