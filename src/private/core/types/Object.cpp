@@ -609,6 +609,19 @@ Value* IType::ownKeys(IContext* ctx, Value* self, std::vector<Value*>& out,
 }
 
 Value* ObjectType::getProperty(IContext* ctx, Value* self, Value* key) {
+    // 快路径：普通对象的自有数据属性（String 键）。全局标识符读取与常见
+    // 属性访问命中此分支，省掉 toPropertyKey 的键字符串拷贝、描述符构造
+    // 与 getOwnProperty/readProperty 的虚分派。访问器/未命中回退普通算法。
+    // 仅限 TypeKind::Object：派生 exotic 类型可能重写 getOwnProperty。
+    if (kind() == TypeKind::Object && key->type()->kind() == TypeKind::String) {
+        auto* d = static_cast<ObjectData*>(self->data());
+        const std::string& name = static_cast<StringData*>(key->data())->value;
+        auto it = d->properties.find(name);
+        if (it != d->properties.end() && !it->second.accessor) {
+            Value* v = it->second.value;
+            return v != nullptr ? v : ctx->createUndefined();
+        }
+    }
     PropertyKey pk;
     if (Value* err = toPropertyKey(ctx, key, pk)) return err;
     return ordinaryGet(ctx, self, pk, self);
@@ -650,6 +663,20 @@ Value* setPropertyWithReceiver(IContext* ctx, Value* obj, Value* key, Value* val
 }
 
 Value* ObjectType::setProperty(IContext* ctx, Value* self, Value* key, Value* value) {
+    // 快路径：普通对象已有可写数据属性（String 键）→ 原地更新值。
+    // 与 ordinarySet 的 defineProperty 分支等价（仅改 value，特性不变），
+    // 省掉两次 toPropertyKey 键拷贝与描述符兼容性检查。
+    if (kind() == TypeKind::Object && key->type()->kind() == TypeKind::String) {
+        auto* d = static_cast<ObjectData*>(self->data());
+        const std::string& name = static_cast<StringData*>(key->data())->value;
+        auto it = d->properties.find(name);
+        if (it != d->properties.end() && !it->second.accessor && it->second.writable) {
+            Value* stored = ctx->copyForStorage(value);
+            if (stored == ctx->oomValue()) return stored;
+            it->second.value = stored;
+            return value;
+        }
+    }
     // OrdinarySetWithOwnDescriptor（ES2024 §10.1.9.2），逐跳经内部方法分派。
     // 严格性由当前作用域标注决定：sloppy 模式下 [[Set]] 失败静默（表达式值仍为 RHS）。
     PropertyKey pk;
