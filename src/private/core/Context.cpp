@@ -3020,6 +3020,7 @@ Value* Context::createArrayIterator(Value* iteratedObject, ArrayIterationKind ki
                                     std::string_view bindName) {
     iteratedObject = materialize(iteratedObject);
     if (iteratedObject == oomValue_) return oomValue_;
+    PinGuard pinIterated(iteratedObject);
     auto* d = gc_->allocData<ArrayIteratorData>();
     if (d == nullptr) return oomValue_;
     d->iteratedObject = iteratedObject;
@@ -3039,6 +3040,7 @@ Value* Context::createStringIterator(Value* string, std::string_view bindName) {
     }
     string = materialize(string);
     if (string == oomValue_) return oomValue_;
+    PinGuard pinString(string);
     auto* d = gc_->allocData<StringIteratorData>();
     if (d == nullptr) return oomValue_;
     d->iteratedString = string;
@@ -3061,6 +3063,8 @@ Value* Context::createRegExpStringIterator(Value* regexp, Value* string,
     if (regexp == oomValue_) return oomValue_;
     string = materialize(string);
     if (string == oomValue_) return oomValue_;
+    PinGuard pinRegexp(regexp);
+    PinGuard pinString(string);
     auto* d = gc_->allocData<RegExpStringIteratorData>();
     if (d == nullptr) return oomValue_;
     d->regexp = regexp;
@@ -3139,6 +3143,8 @@ Value* Context::createIteratorWrapper(Value* iterated, Value* nextMethod,
     if (iterated == oomValue_) return oomValue_;
     nextMethod = materialize(nextMethod);
     if (nextMethod == oomValue_) return oomValue_;
+    PinGuard pinIterated(iterated);
+    PinGuard pinNext(nextMethod);
     auto* d = gc_->allocData<IteratorWrapperData>();
     if (d == nullptr) return oomValue_;
     d->iterated = iterated;
@@ -3160,6 +3166,9 @@ Value* Context::createIteratorHelper(Value* underlying, Value* nextMethod,
     if (nextMethod == oomValue_) return oomValue_;
     callback = materialize(callback);
     if (callback == oomValue_) return oomValue_;
+    PinGuard pinUnderlying(underlying);
+    PinGuard pinNext(nextMethod);
+    PinGuard pinCallback(callback);
     auto* d = gc_->allocData<IteratorHelperData>();
     if (d == nullptr) return oomValue_;
     d->underlying = underlying;
@@ -3177,6 +3186,7 @@ Value* Context::createIteratorHelper(Value* underlying, Value* nextMethod,
 Value* Context::createWeakRef(Value* target, std::string_view bindName) {
     target = materialize(target);
     if (target == oomValue_) return oomValue_;
+    PinGuard pinTarget(target);
     auto* d = gc_->allocData<WeakRefData>();
     if (d == nullptr) return oomValue_;
     d->target = target;
@@ -3192,6 +3202,7 @@ Value* Context::createFinalizationRegistry(Value* cleanupCallback,
                                            std::string_view bindName) {
     cleanupCallback = materialize(cleanupCallback);
     if (cleanupCallback == oomValue_) return oomValue_;
+    PinGuard pinCallback(cleanupCallback);
     auto* d = gc_->allocData<FinalizationRegistryData>();
     if (d == nullptr) return oomValue_;
     d->cleanupCallback = cleanupCallback;
@@ -3911,6 +3922,7 @@ Value* Context::createInterrupt(InterruptKind kind, uint64_t offset, Value* valu
     Value* payload = value != nullptr ? value : createUndefined();
     payload = materialize(payload);
     if (payload == oomValue_) return payload;
+    PinGuard pinPayload(payload);
     auto* d = gc_->allocData<InterruptData>(kind, offset, payload);
     if (d == nullptr) return oomValue_;
     return createTracked(getInterruptType(), d, {});
@@ -3935,13 +3947,19 @@ Value* Context::createCoroutine(Value* target, Value* receiver, size_t argc, Val
     // 参数会写入协程执行作用域，须先物化 immediate（ADR-068）。
     receiver = materialize(receiver);
     if (receiver == oomValue_) return receiver;
+    // 物化产物在写入协程 data 前只被 C++ 局部变量持有；后续 materialize 或
+    // createTracked 内的 maybeCollect 会把它们当作不可达回收，须逐个钉住。
+    PinGuard pinReceiver(receiver);
     std::vector<Value*> matArgs;
+    std::vector<std::unique_ptr<PinGuard>> argPins;
     Value** args = argv;
     if (argc > 0) {
         matArgs.resize(argc);
+        argPins.reserve(argc);
         for (size_t i = 0; i < argc; ++i) {
             matArgs[i] = materialize(argv[i]);
             if (matArgs[i] == oomValue_) return matArgs[i];
+            argPins.push_back(std::make_unique<PinGuard>(matArgs[i]));
         }
         args = matArgs.data();
     }
@@ -4007,13 +4025,18 @@ Value* Context::createAsyncGenerator(Value* target, Value* receiver, size_t argc
     // 参数会写入协程执行作用域，须先物化 immediate（ADR-068）。
     receiver = materialize(receiver);
     if (receiver == oomValue_) return receiver;
+    // 同 createCoroutine：物化产物在写入 data 前须逐个钉住。
+    PinGuard pinReceiver(receiver);
     std::vector<Value*> matArgs;
+    std::vector<std::unique_ptr<PinGuard>> argPins;
     Value** args = argv;
     if (argc > 0) {
         matArgs.resize(argc);
+        argPins.reserve(argc);
         for (size_t i = 0; i < argc; ++i) {
             matArgs[i] = materialize(argv[i]);
             if (matArgs[i] == oomValue_) return matArgs[i];
+            argPins.push_back(std::make_unique<PinGuard>(matArgs[i]));
         }
         args = matArgs.data();
     }
@@ -4103,6 +4126,7 @@ Value* Context::resumeCoroutine(Value* coroutine, Value* sentValue) {
 Value* Context::createException(Value* child) {
     child = materialize(child);
     if (child == oomValue_) return child;
+    PinGuard pinChild(child);
     return createTracked(getExceptionType(), gc_->allocData<ExceptionData>(child), {});
 }
 
