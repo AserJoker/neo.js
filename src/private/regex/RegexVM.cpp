@@ -153,6 +153,17 @@ bool RegexVM::execute(const std::vector<Instruction>& instructions,
         return true;
     };
 
+    // 断言子程序直接改写 captures（未走外层 undo），成功时把差异登记到
+    // 外层 undo，使后续回退能恢复到断言前的捕获状态。
+    auto recordCaptureChanges = [&](const std::vector<std::size_t>& before) {
+        for (std::size_t slot = 0; slot < captures.size(); ++slot) {
+            if (captures[slot] != before[slot]) {
+                undo.push_back(
+                    Undo{static_cast<std::uint32_t>(slot), before[slot]});
+            }
+        }
+    };
+
     for (;;) {
         if (aborted_) return false;
         if (pc >= instructions.size()) return false;
@@ -337,7 +348,10 @@ bool RegexVM::execute(const std::vector<Instruction>& instructions,
                 break;
             case OpCode::Progress:
                 if (scratch[instruction.a] == pos) {
-                    pc = instruction.b;
+                    // RepeatMatcher 步骤 2.b：min=0 且本轮未推进时该轮失败，
+                    // 回退到原子内部的其他备选；全部失败后自然回退到量词
+                    // 的退出分支（c(x)），捕获组随之恢复。
+                    if (!backtrack()) return false;
                 } else {
                     ++pc;
                 }
@@ -496,6 +510,10 @@ bool RegexVM::execute(const std::vector<Instruction>& instructions,
                         ++pc;
                     }
                 } else if (matched) {
+                    // 子程序共享 captures 但有自己的 undo 栈；把成功断言写入
+                    // 的捕获变更登记到外层 undo，后续回退（例如零长度量词轮
+                    // 次被丢弃）才能恢复。
+                    recordCaptureChanges(snapshot);
                     ++pc;
                 } else {
                     captures = std::move(snapshot);
@@ -521,6 +539,7 @@ bool RegexVM::execute(const std::vector<Instruction>& instructions,
                         ++pc;
                     }
                 } else if (found) {
+                    recordCaptureChanges(snapshot);
                     ++pc;
                 } else {
                     captures = snapshot;

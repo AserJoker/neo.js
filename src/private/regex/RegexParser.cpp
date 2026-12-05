@@ -1301,6 +1301,7 @@ NodePtr RegexParser::parseAtomEscape() {
         }
         case 'k': {
             advance();
+            const std::size_t afterK = pos_;
             if (!eat('<')) {
                 if (flags_.unicode || flags_.unicodeSets) {
                     fail(start, "Invalid named reference");
@@ -1320,7 +1321,18 @@ NodePtr RegexParser::parseAtomEscape() {
                 return nullptr;
             }
             std::string name;
-            if (!parseGroupName(name)) return nullptr;
+            const bool savedFailed = failed_;
+            if (!parseGroupName(name)) {
+                // Annex B（非 unicode）：`\k` 后若不是合法的 GroupName，
+                // 整个转义退化为 IdentityEscape 字面量 "k"，后续字符按
+                // 普通模式重新解析（例如 \k<4>、\k<a）。
+                if (!(flags_.unicode || flags_.unicodeSets) && dialect_.annexB) {
+                    pos_ = afterK;
+                    failed_ = savedFailed;
+                    return std::make_unique<Character>(start, 'k');
+                }
+                return nullptr;
+            }
             auto node =
                 std::make_unique<Backreference>(start, 0, name);
             backrefs_.push_back(BackrefRef{start, 0, name, node.get()});

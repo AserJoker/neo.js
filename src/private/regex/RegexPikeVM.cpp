@@ -446,12 +446,14 @@ bool RegexPikeVM::addThread(std::vector<Thread>& list, VisitedTable& visited,
                 stack_.push_back(std::move(current));
                 break;
             case OpCode::Progress:
+                // RepeatMatcher 步骤 2.b：min=0 且本轮未推进时该线程失败。
+                // 原子内部的其他备选与量词退出分支已作为独立线程存在，
+                // 直接丢弃当前线程即可。
                 if (instruction.a < current.scratch.size() &&
                     current.scratch[instruction.a] != 0) {
-                    current.pc = instruction.b;
-                } else {
-                    current.pc += 1;
+                    break;
                 }
+                current.pc += 1;
                 stack_.push_back(std::move(current));
                 break;
             case OpCode::SetCounter:
