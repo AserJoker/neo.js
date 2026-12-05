@@ -1724,15 +1724,18 @@ void Compiler::compileTryStatement(const frontend::TryStatement& node) {
     // 产生 Interrupt，VM 负责跳转与 try 帧平衡，编译器不发射 jmp。
     uint32_t tryBeginPc = code_->tryBegin();
 
-    // 有 finally 时，try/catch 内的 return 调用之后仍须执行 finally，
-    // 因此不处于尾位置；finally 体内自身恢复可尾调用。
-    if (node.finalizer) ++tailUnsafeDepth_;
+    // try 体内的 return 调用不处于尾位置：被调方抛出的异常必须回到本 try
+    // 帧交给 catch，且返回时仍须执行 finally。尾调用会复用 C++ 帧并绕过
+    // try 帧，导致异常逃逸 catch。catch/finally 体内自身可继续尾调用
+    // （catch 的异常向外传播，不再回到本 try）。
+    ++tailUnsafeDepth_;
     // try 体独立求值：B 从 EMPTY 开始（不继承外层 StatementList 值）。
     if (evalCompletion_) emitClearCompletion();
     if (node.block) compileStatement(*node.block);
     // try/catch（无 finally）：C = B，正常出口做 UpdateEmpty(C, undefined)。
     if (evalCompletion_ && !node.finalizer) emitCompletionToUndefined();
     code_->tryBodyEnd();
+    --tailUnsafeDepth_;
 
     uint32_t catchStart = 0;
     if (node.handler) {
@@ -1740,6 +1743,8 @@ void Compiler::compileTryStatement(const frontend::TryStatement& node) {
             error(*node.handler, "compiler: unsupported catch clause");
         } else {
             catchStart = code_->here();
+            // catch 内 return 之后若有 finally 仍须执行，故不处于尾位置。
+            if (node.finalizer) ++tailUnsafeDepth_;
             // catch 只在异常路径进入：C 从 catch 体求值开始，先清空寄存器。
             if (evalCompletion_) emitClearCompletion();
             compileCatchClause(
@@ -1747,10 +1752,9 @@ void Compiler::compileTryStatement(const frontend::TryStatement& node) {
             // try/catch（无 finally）：UpdateEmpty(C, undefined)。
             if (evalCompletion_ && !node.finalizer) emitCompletionToUndefined();
             code_->catchEnd();
+            if (node.finalizer) --tailUnsafeDepth_;
         }
     }
-
-    if (node.finalizer) --tailUnsafeDepth_;
 
     uint32_t finallyStart = 0;
     if (node.finalizer) {
