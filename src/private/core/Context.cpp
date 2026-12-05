@@ -3001,6 +3001,10 @@ Value* Context::createPrimitiveWrapper(Value* primitive, std::string_view bindNa
     }
     primitive = materialize(primitive);
     if (primitive == oomValue_) return oomValue_;
+    // materialize 可能新建一个尚未被任何根引用的托管副本；在 wrapper 建立前
+    // 它只挂在 d->primitiveValue 上，createTracked 内的 maybeCollect 会把它
+    // 当作不可达回收。钉住到 wrapper 构造完成。
+    PinGuard pinPrimitive(primitive);
     auto* d = gc_->allocData<PrimitiveWrapperData>();
     if (d == nullptr) return oomValue_;
     d->primitiveValue = primitive;
