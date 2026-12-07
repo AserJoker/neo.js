@@ -581,6 +581,10 @@ public:
     // 读取：先查声明绑定，再查 global object 自有/原型属性。
     Value* lookup(std::string_view name) const override;
 
+    // 仅查 global object 属性记录（调用方已确认声明/间接绑定未命中），
+    // 避免 Context::load 逐作用域探测后再重复查一遍声明绑定。
+    Value* lookupObjectRecord(std::string_view name) const;
+
     // 写入：声明绑定交给 Context；对象属性走 setProperty。
     StoreOutcome store(IContext* ctx, std::string_view name, Value* source,
                        Value*& result) override;

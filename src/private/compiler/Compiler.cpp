@@ -2121,6 +2121,10 @@ void Compiler::compileExportAllDeclaration(
 // —— 表达式 ——
 
 void Compiler::compileIdentifier(const frontend::Identifier& node) {
+    if (isGlobalFastLoad(node)) {
+        code_->loadGlobal(node.name);
+        return;
+    }
     code_->load(node.name);
 }
 
@@ -3459,6 +3463,25 @@ bool Compiler::isDeclarativeBinding(const frontend::Node& identifier) const {
     if (binding == nullptr) return false;
     return binding->location == sema::BindingLocation::Local ||
            binding->location == sema::BindingLocation::Captured;
+}
+
+bool Compiler::isGlobalFastLoad(const frontend::Node& identifier) const {
+    const auto* binding =
+        sema_.annotations.get<sema::IdentifierBinding>(identifier.id());
+    if (binding == nullptr) return false;
+    // 直接 eval 代码继承调用方的词法/变量环境：未解析标识符可能在调用方
+    // 作用域链中动态解析，不能直接落到全局环境记录。
+    if (options_.eval || program_.sourceType == SourceType::Eval) {
+        return false;
+    }
+    if (binding->crossedWith) return false;
+    // 直接 eval 可向中间函数作用域动态插入绑定。
+    const auto* program =
+        sema_.annotations.get<sema::ProgramInfo>(program_.id());
+    if (program != nullptr && program->hasDirectEval) return false;
+    // Script 顶层 var/函数落 global object 属性记录：无 TDZ、无声明记录，
+    // 可直接查对象属性。Module 顶层绑定留在模块作用域，不能快路径。
+    return !moduleCode_ && binding->objectRecordBinding;
 }
 
 bool Compiler::emitCompoundBinary(frontend::AssignmentOperator op,

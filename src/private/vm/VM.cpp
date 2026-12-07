@@ -154,6 +154,7 @@ const char* opCodeName(OpCode op) {
         case OpCode::Initialize:    return "initialize";
         case OpCode::Load:          return "load";
         case OpCode::LoadSoft:      return "load_soft";
+        case OpCode::LoadGlobal:    return "load_global";
         case OpCode::DefineIfMissing: return "define_if_missing";
         case OpCode::Store:         return "store";
         case OpCode::StoreVar:      return "store_var";
@@ -404,6 +405,7 @@ const VM::Handler* VM::handlers() {
         &VM::opInitialize,
         &VM::opLoad,
         &VM::opLoadSoft,
+        &VM::opLoadGlobal,
         &VM::opDefineIfMissing,
         &VM::opStore,
         &VM::opStoreVar,
@@ -1365,6 +1367,27 @@ Value* VM::opLoadSoft() {
     }
 
     Value* result = ctx_->loadSoft(*name);
+    if (detail::isErrorValue(result)) return fail(result);
+    Value* snapshot = immediate_->cloneValueImmediate(result);
+    if (snapshot == ctx_->oomValue()) return fail(snapshot);
+    push(snapshot);
+    return nullptr;
+}
+
+Value* VM::opLoadGlobal() {
+    const std::vector<uint8_t>& bytes = code_->bytecode;
+    if (bytes.size() - pc_ < 4) {
+        return badBytecode("load_global: truncated operand");
+    }
+    uint32_t nameIndex = readU32(bytes.data() + pc_);
+    pc_ += 4;
+
+    const std::string* name = stringOperand(nameIndex);
+    if (name == nullptr) {
+        return badBytecode("load_global: name index out of range");
+    }
+
+    Value* result = ctx_->loadGlobal(*name);
     if (detail::isErrorValue(result)) return fail(result);
     Value* snapshot = immediate_->cloneValueImmediate(result);
     if (snapshot == ctx_->oomValue()) return fail(snapshot);

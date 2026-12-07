@@ -1435,6 +1435,10 @@ public:
     // 未找到返回 ReferenceError。内部槽位访问用 Scope::lookup。
     virtual Value* load(std::string_view name) = 0;
 
+    // loadGlobal: 已由 Sema 证明为 Script 顶层 var/函数绑定的标识符读取。
+    // 跳过中间作用域与声明记录，直接查 global object 属性记录。
+    virtual Value* loadGlobal(std::string_view name) = 0;
+
     // loadSoft: typeof 专用标识符读取。名字完全未解析时返回 undefined
     // （§13.5.3）；TDZ/未初始化 import 仍返回 ReferenceError。
     virtual Value* loadSoft(std::string_view name) = 0;

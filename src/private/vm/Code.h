@@ -257,6 +257,11 @@ struct Code {
         emitU32(addString(std::string(name)));
         return pc;
     }
+    uint32_t loadGlobal(std::string_view name) {
+        uint32_t pc = emitOp(OpCode::LoadGlobal);
+        emitU32(addString(std::string(name)));
+        return pc;
+    }
     uint32_t loadSoft(std::string_view name) {
         uint32_t pc = emitOp(OpCode::LoadSoft);
         emitU32(addString(std::string(name)));

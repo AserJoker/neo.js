@@ -217,6 +217,7 @@ private:
     neo::core::Value* opInitialize();
     neo::core::Value* opLoad();
     neo::core::Value* opLoadSoft();
+    neo::core::Value* opLoadGlobal();
     neo::core::Value* opDefineIfMissing();
     neo::core::Value* opEnableCompletion();
     neo::core::Value* opMergeCompletion();

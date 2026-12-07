@@ -4338,11 +4338,32 @@ Value* Context::load(std::string_view name) {
                 return getProperty(wobj, wkey);
             }
         }
+        // 到达全局作用域：本作用域的直接/间接绑定已在上方排除，只需查
+        // global object 属性记录，避免 GlobalScope::lookup 重复探测声明绑定。
+        if (s == global_) {
+            Value* value =
+                static_cast<GlobalScope*>(global_)->lookupObjectRecord(name);
+            if (value != nullptr) return value;
+            return detail::referenceError(
+                this, "'" + std::string(name) + "' is not defined");
+        }
     }
+    // 作用域链未到达 global_（异常链）：保守回退完整查找。
     // 全局对象记录（GlobalScope::lookup 内含 HasProperty + Get）。
     // 不再从 current() 重新 lookupChain：那会让 with 代理的 HasBinding 被
     // 重复触发（解析期已查过一次）。
     Value* value = global_->lookup(name);
+    if (value != nullptr) return value;
+    return detail::referenceError(
+        this, "'" + std::string(name) + "' is not defined");
+}
+
+Value* Context::loadGlobal(std::string_view name) {
+    NEO_PERF_SCOPE(ctx_load);
+    // Sema 保证该名字是 Script 顶层 var/函数（global object 属性记录），且
+    // 未跨越 with、程序无直接 eval：跳过中间作用域与声明记录，直接查对象属性。
+    Value* value =
+        static_cast<GlobalScope*>(global_)->lookupObjectRecord(name);
     if (value != nullptr) return value;
     return detail::referenceError(
         this, "'" + std::string(name) + "' is not defined");

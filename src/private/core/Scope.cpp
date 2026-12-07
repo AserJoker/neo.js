@@ -248,6 +248,10 @@ GlobalScope::GlobalScope(Scope* parent, infra::IAllocator* alloc,
 Value* GlobalScope::lookup(std::string_view name) const {
     Value* value = Scope::lookup(name);
     if (value != nullptr) return value;
+    return lookupObjectRecord(name);
+}
+
+Value* GlobalScope::lookupObjectRecord(std::string_view name) const {
     IContext* ctx = context();
     if (ctx == nullptr || globalObject_ == nullptr) return nullptr;
     // 键只作只读查找：复用按名字缓存的共享只读 Value，避免每次全局读取

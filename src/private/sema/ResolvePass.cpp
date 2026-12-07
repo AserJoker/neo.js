@@ -222,6 +222,8 @@ public:
     }
 
     void finish() {
+        annotations_.emplace<ProgramInfo>(programId_).hasDirectEval =
+            anyDirectEval_;
         for (auto& entry : captures_) {
             if (entry.first == programId_) continue;
             std::vector<std::string> names(entry.second.begin(),
@@ -417,7 +419,8 @@ private:
                 module_ ? BindingLocation::Unresolved
                         : BindingLocation::Global;
             annotations_.emplace<IdentifierBinding>(
-                identifier.id(), nullptr, nullptr, location);
+                identifier.id(), nullptr, nullptr, location)
+                .crossedWith = crossedWith != nullptr;
             return;
         }
 
@@ -430,8 +433,13 @@ private:
                                          : BindingLocation::Captured;
         if (location == BindingLocation::Captured) binding.captured = true;
 
-        annotations_.emplace<IdentifierBinding>(identifier.id(), found,
-                                                &binding, location);
+        auto& annotation = annotations_.emplace<IdentifierBinding>(
+            identifier.id(), found, &binding, location);
+        annotation.crossedWith = crossedWith != nullptr;
+        annotation.objectRecordBinding =
+            bindingOwner == programId_ &&
+            (binding.kind == ShadowBindingKind::Var ||
+             binding.kind == ShadowBindingKind::Function);
 
         if (binding.kind == ShadowBindingKind::Arguments) {
             annotations_.emplace<FunctionInfo>(bindingOwner).usesArguments =

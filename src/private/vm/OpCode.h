@@ -123,6 +123,9 @@ enum class OpCode : uint16_t {
     // 同 Load，但名字完全未解析时压 undefined（typeof 未声明标识符）。
     // TDZ/Import 未初始化仍报 ReferenceError。
     LoadSoft,     // u32 Code::strings 下标（名字）
+    // 同 Load，但 Sema 已保证该名字只在全局环境记录中解析（未跨越 with、
+    // 程序无直接 eval）：跳过中间作用域，直接查全局声明绑定 + 对象记录。
+    LoadGlobal,   // u32 Code::strings 下标（名字）
     // 当前作用域无该绑定时才定义（完成值保存槽的惰性定义）。
     DefineIfMissing,  // u32 Code::strings 下标（名字）
     Store,        // u32 Code::strings 下标（名字）

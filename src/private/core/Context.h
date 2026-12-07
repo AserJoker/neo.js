@@ -838,6 +838,7 @@ public:
     Value* storeGlobalVar(std::string_view name, Value* source) override;
     Value* initialize(std::string_view name, Value* source) override;
     Value* load(std::string_view name) override;
+    Value* loadGlobal(std::string_view name) override;
     Value* loadSoft(std::string_view name) override;
     Value* resolveBindingSlot(std::string_view name) override;
     Value* storeToSlot(Value* slot, std::string_view name,

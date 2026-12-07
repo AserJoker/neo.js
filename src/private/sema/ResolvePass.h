@@ -45,6 +45,19 @@ struct IdentifierBinding final : IMeta {
     ShadowScope* scope = nullptr;
     ShadowBinding* binding = nullptr;
     BindingLocation location = BindingLocation::Unresolved;
+    // 解析路径跨越了 with 作用域：运行期必须先查 with 对象，不能直接
+    // 落到全局环境记录（Compiler 据此放弃 load_global 快路径）。
+    bool crossedWith = false;
+    // 绑定是 Script 顶层 var/函数（运行期落 global object 属性记录）。
+    // 这类名字可跳过中间作用域，直接查全局对象属性（无 TDZ、无声明记录）。
+    bool objectRecordBinding = false;
+};
+
+// 程序级标注：ResolvePass 结束时写入，供 Compiler 判定快路径是否安全。
+struct ProgramInfo final : IMeta {
+    // 程序任意位置含直接 eval：eval 可向中间函数作用域动态插入 var/函数
+    // 绑定，未解析标识符不再保证只在全局环境记录中解析。
+    bool hasDirectEval = false;
 };
 
 // 函数/字段初始化器的显式捕获列表（去重、按名字排序）。

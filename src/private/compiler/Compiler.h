@@ -197,6 +197,9 @@ private:
         const frontend::AssignmentExpression& node);
     // 标识符是否解析为声明式绑定（局部/捕获/导入）：是则赋值前可捕获槽位。
     bool isDeclarativeBinding(const frontend::Node& identifier) const;
+    // 标识符可安全走 load_global：静态未解析、未跨越 with，且程序不含直接
+    // eval（eval 可向中间作用域动态插入绑定）。此时运行期只需查全局环境记录。
+    bool isGlobalFastLoad(const frontend::Node& identifier) const;
     // 逻辑赋值（&&= ||= ??=）：栈顶是待测值，弹出并返回“短路保留旧值”跳转。
     uint32_t emitLogicalShortCircuit(frontend::AssignmentOperator op);
     void compileUpdateExpression(const frontend::UpdateExpression& node);
