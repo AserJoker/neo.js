@@ -39,6 +39,7 @@
 #include "core/Value.h"
 #include "infra/IAllocator.h"
 
+#include <algorithm>
 #include <cassert>
 #include <string>
 #include <string_view>
@@ -103,7 +104,9 @@ private:
     Scope* parent_ = nullptr;                              // 父作用域（global 的 parent=nullptr）
     infra::IAllocator* allocator_ = nullptr;                // 借用，用于释放子 Scope 内存
     IContext* context_ = nullptr;                           // 借用，解析间接绑定用
-    std::unordered_set<Scope*> children_;                  // 子作用域（无序、去重，析构时递归释放）
+    // 子作用域（去重，析构时递归释放）。绝大多数作用域只有 0-2 个子节点，
+    // 用 vector 避免 unordered_set 的桶/节点分配（ADR-070 Phase 4 瘦身）。
+    std::vector<Scope*> children_;
     // 跟踪的 value（命名绑定 + 复杂值）。P4：匿名叶原始值不登记——它们由
     // VM 栈 pin、命名绑定或对象图保活，不再被长寿命作用域锚定。
     std::vector<Value*> values_;
@@ -196,12 +199,20 @@ public:
 
     // 添加子作用域（本作用域成为 child 的 parent）。
     // child 的 parent 应与本作用域一致（由调用方保证，addChild 不改 child->parent_）。
-    // children_ 是 unordered_set，重复 add 同一 child 无副作用（去重）。
-    void addChild(Scope* child) { children_.insert(child); }
+    // 重复 add 同一 child 无副作用（线性去重；子节点数很小）。
+    void addChild(Scope* child) {
+        if (std::find(children_.begin(), children_.end(), child) ==
+            children_.end()) {
+            children_.push_back(child);
+        }
+    }
 
     // 从本作用域的 children_ 中移除 child（子作用域析构时调此方法摘除自己）。
-    // 找不到则无操作（幂等）。unordered_set 的 erase O(1)。
-    void removeChild(Scope* child) { children_.erase(child); }
+    // 找不到则无操作（幂等）。
+    void removeChild(Scope* child) {
+        children_.erase(std::remove(children_.begin(), children_.end(), child),
+                        children_.end());
+    }
 
     // 重新挂载父作用域（parent_ 与两侧 children_ 同步维护）。
     // 用于闭包作用域的临时挂载/摘除：平时孤立（parent=nullptr，生命周期随
@@ -303,7 +314,7 @@ public:
         return nullptr;
     }
 
-    const std::unordered_set<Scope*>& children() const { return children_; }
+    const std::vector<Scope*>& children() const { return children_; }
     size_t childCount() const { return children_.size(); }
 
     // —— Value 跟踪 ——

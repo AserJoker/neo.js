@@ -380,9 +380,9 @@ Scope::~Scope() {
     //    仍被 Environment 闭包 pin 住的子作用域不能销毁：摘离本树并标记孤儿，
     //    待闭包析构时按 captureRef 归 0 回收（ADR-036 扩展）。
     while (!children_.empty()) {
-        Scope* child = *children_.begin();
+        Scope* child = children_.front();
         if (child->captureRef() > 0) {
-            children_.erase(child);
+            removeChild(child);
             child->parent_ = nullptr;
             child->markAutoDispose();
             continue;

@@ -27,6 +27,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <string>
 
@@ -159,7 +160,7 @@ TEST(FunctionTest, ClosureScopeIsIsolated) {
     ASSERT_NE(d->closureScope, nullptr);
     // 闭包作用域是孤立的（ADR-036）：不挂在 root 下，不是 GC 根
     EXPECT_EQ(d->closureScope->parent(), nullptr);
-    EXPECT_EQ(ctx->root()->children().count(d->closureScope), 0u);
+    EXPECT_EQ(std::count(ctx->root()->children().begin(), ctx->root()->children().end(), d->closureScope), 0u);
 }
 
 TEST(FunctionTest, CreateWithBindNameBinds) {
@@ -521,7 +522,7 @@ TEST(FunctionTest, ClosureScopeMountedOnlyDuringCall) {
     EXPECT_EQ(gObservedCurrentParent, d->closureScope);
     // 调用结束后摘回孤立
     EXPECT_EQ(d->closureScope->parent(), nullptr);
-    EXPECT_EQ(ctx->root()->children().count(d->closureScope), 0u);
+    EXPECT_EQ(std::count(ctx->root()->children().begin(), ctx->root()->children().end(), d->closureScope), 0u);
 }
 
 namespace {
