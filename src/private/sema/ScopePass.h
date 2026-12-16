@@ -69,6 +69,8 @@ struct ShadowBinding {
     // 是否被内层函数捕获（ResolvePass 写入）。未被捕获的 for-let 绑定
     // 不需要逐迭代环境，可复用循环作用域。
     bool captured = false;
+    // 所属作用域内的槽位下标（ADR-070）：同一 ShadowScope 内按声明序分配。
+    uint32_t slot = 0;
 };
 
 struct ShadowScope {
@@ -84,6 +86,8 @@ struct ShadowScope {
     // catch 作用域：CatchParameter 是否为简单 BindingIdentifier。
     // 仅简单参数允许 Annex B B.3.4 的同名 var 绑定。
     bool simpleCatchParameter = true;
+    // 本作用域已分配的槽位数（ADR-070）。
+    uint32_t slotCount = 0;
 
     ShadowBinding* findLocal(std::string_view name) {
         const auto it = bindings.find(std::string(name));

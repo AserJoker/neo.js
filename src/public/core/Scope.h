@@ -375,6 +375,29 @@ public:
         return true;
     }
 
+    // 在指定槽位定义绑定（ADR-070 函数级槽位）：slot 为运行期槽位下标
+    // （由函数序言预留区间 + 编译期静态下标构成）。名字映射同步登记，
+    // 动态回退路径（eval/with/闭包）仍能按名字找到同一绑定。
+    // 重复定义返回 false（与 define 一致），slots_ 按需扩容。
+    bool defineAtSlot(uint32_t slot, std::string_view name, Value* v,
+                      bool mutableBinding = true, bool initialized = true,
+                      bool varBinding = false, bool sharedTdz = false) {
+        if (bindingKind(name) != BindingKind::None) return false;
+        add(v);
+        if (slot >= slots_.size()) {
+            slots_.resize(static_cast<size_t>(slot) + 1);
+        }
+        slots_[slot] =
+            Binding{v, mutableBinding, initialized, varBinding, sharedTdz};
+        namedValues_[std::string(name)] = slot;
+        return true;
+    }
+
+    // 槽位下标有效且槽位已被定义（用于槽位指令的缺失回退）。
+    bool hasSlot(uint32_t slot) const {
+        return slot < slots_.size() && slots_[slot].value != nullptr;
+    }
+
     // 本作用域的直接绑定条目（不解析 parent，不触发 TDZ）。
     Binding* lookupBinding(std::string_view name) {
         auto it = namedValues_.find(name);

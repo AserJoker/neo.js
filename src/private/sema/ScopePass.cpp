@@ -691,10 +691,10 @@ private:
             }
         }
 
-        scope->bindings.emplace(
-            binding.name,
-            ShadowBinding{binding.name, kind, mutableBinding, initialized,
-                          binding.range, plainFunction});
+        ShadowBinding shadow{binding.name, kind, mutableBinding, initialized,
+                             binding.range, plainFunction};
+        shadow.slot = scope->slotCount++;
+        scope->bindings.emplace(binding.name, std::move(shadow));
     }
 
     void duplicateError(const BindingName& binding) {
@@ -801,9 +801,10 @@ private:
             if (conflict) continue;
 
             if (varScope->bindings.find(name) == varScope->bindings.end()) {
-                varScope->bindings.emplace(
-                    name, ShadowBinding{name, ShadowBindingKind::Var, true,
-                                        true, candidate.binding.range});
+                ShadowBinding shadow{name, ShadowBindingKind::Var, true,
+                                     true, candidate.binding.range};
+                shadow.slot = varScope->slotCount++;
+                varScope->bindings.emplace(name, std::move(shadow));
             }
         }
     }

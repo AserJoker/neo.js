@@ -143,6 +143,20 @@ class Scope {
 - `children_` 改侵入式链表/vector；容器惰性分配；
 - 合并不必要的运行期作用域；评估 computed-goto 分派。
 
+### Phase 1 实施记录（已完成）
+
+- Sema：`ShadowBinding.slot` / `ShadowScope.slotCount` 在声明时分配槽位；
+  `ResolvePass` 为同函数内、未跨越 with 的 FunctionArguments/FunctionBody
+  引用写入 `slotScope/slot`，并生成 `FunctionLayout`（参数/函数体名字→槽位）。
+- Code/VM：新增 `reserve_slots` / `define_slot` / `load_slot` / `store_slot` /
+  `update_slot`。函数序言在参数作用域与函数体作用域各预留一段槽位区间并
+  记录基线（随 `VmState` 挂起/恢复），槽位操作数为「基线 + 静态下标」。
+- Compiler：参数、函数体顶层 var/let/const/函数声明、标识符读写、复合赋值、
+  逻辑赋值、++/-- 均优先走槽位指令；槽位缺失时运行时回退按名字查找。
+- 回退边界：直接 eval / eval 代码整函数禁用槽位；with、捕获、块级绑定、
+  `arguments`、具名函数表达式内部名仍走名字路径。
+- 静态块不参与函数级布局（只有单一作用域，arguments 为空）。
+
 ## 度量与验收
 
 - 基准：新增「函数局部密集」「闭包捕获」「属性/数组读写」三个基准，

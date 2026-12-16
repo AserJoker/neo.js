@@ -174,6 +174,11 @@ const char* opCodeName(OpCode op) {
         case OpCode::StoreGlobalVar: return "store_global_var";
         case OpCode::UpdateLocal: return "update_local";
         case OpCode::UpdateGlobal: return "update_global";
+        case OpCode::ReserveSlots: return "reserve_slots";
+        case OpCode::DefineSlot: return "define_slot";
+        case OpCode::LoadSlot: return "load_slot";
+        case OpCode::StoreSlot: return "store_slot";
+        case OpCode::UpdateSlot: return "update_slot";
         case OpCode::StoreWithRefKeep: return "store_with_ref_keep";
         case OpCode::GetProp:       return "get_prop";
         case OpCode::SetProp:       return "set_prop";
@@ -578,6 +583,11 @@ const VM::Handler* VM::handlers() {
         &VM::opStoreGlobalVar,
         &VM::opUpdateLocal,
         &VM::opUpdateGlobal,
+        &VM::opReserveSlots,
+        &VM::opDefineSlot,
+        &VM::opLoadSlot,
+        &VM::opStoreSlot,
+        &VM::opUpdateSlot,
     };
     return table;
 }
@@ -792,6 +802,10 @@ VmState VM::snapshot() {
     state.entryScope = entryScope_;
     state.rootScope = rootScope_;
     state.currentScope = ctx_->current();
+    for (int i = 0; i < 2; ++i) {
+        state.slotScopes[i] = slotScopes_[i];
+        state.slotBases[i] = slotBases_[i];
+    }
     state.delegateIterator = delegateIterator_;
     state.delegateNext = delegateNext_;
     state.delegateAsync = delegateAsync_;
@@ -817,6 +831,10 @@ void VM::restore(const VmState& state) {
     tryStack_ = state.tryStack;
     entryScope_ = state.entryScope;
     rootScope_ = state.rootScope;
+    for (int i = 0; i < 2; ++i) {
+        slotScopes_[i] = state.slotScopes[i];
+        slotBases_[i] = state.slotBases[i];
+    }
     delegateIterator_ = state.delegateIterator;
     delegateNext_ = state.delegateNext;
     delegateAsync_ = state.delegateAsync;
@@ -1751,6 +1769,175 @@ Value* VM::opUpdateGlobal() {
         return badBytecode("update_global: name index out of range");
     }
     return updateIdentifier(*name, (flags & 1u) != 0, (flags & 2u) != 0, true);
+}
+
+Scope* VM::slotScope(uint32_t scopeKind) const {
+    if (scopeKind == 1) return slotScopes_[0];
+    if (scopeKind == 2) return slotScopes_[1];
+    return nullptr;
+}
+
+Value* VM::opReserveSlots() {
+    const std::vector<uint8_t>& bytes = code_->bytecode;
+    if (bytes.size() - pc_ < 8) {
+        return badBytecode("reserve_slots: truncated operands");
+    }
+    uint32_t scopeKind = readU32(bytes.data() + pc_);
+    uint32_t count = readU32(bytes.data() + pc_ + 4);
+    pc_ += 8;
+    if (scopeKind != 1 && scopeKind != 2) {
+        return badBytecode("reserve_slots: invalid scope kind");
+    }
+    Scope* scope = scopeKind == 1 ? entryScope_ : slotScopes_[1];
+    if (scope == nullptr) return badBytecode("reserve_slots: no scope");
+    slotScopes_[scopeKind - 1] = scope;
+    slotBases_[scopeKind - 1] = static_cast<uint32_t>(scope->slotCount());
+    scope->reserveSlots(count);
+    return nullptr;
+}
+
+Value* VM::opDefineSlot() {
+    const std::vector<uint8_t>& bytes = code_->bytecode;
+    if (bytes.size() - pc_ < 16) {
+        return badBytecode("define_slot: truncated operands");
+    }
+    uint32_t scopeKind = readU32(bytes.data() + pc_);
+    uint32_t slot = readU32(bytes.data() + pc_ + 4);
+    uint32_t nameIndex = readU32(bytes.data() + pc_ + 8);
+    uint32_t flags = readU32(bytes.data() + pc_ + 12);
+    pc_ += 16;
+    const std::string* name = stringOperand(nameIndex);
+    if (name == nullptr) return badBytecode("define_slot: name index out of range");
+    Scope* scope = slotScope(scopeKind);
+    if (scope == nullptr) return badBytecode("define_slot: no scope");
+    if (stack_.empty()) return badBytecode("define_slot: operand stack underflow");
+    Value* result = ctx_->defineLocalSlot(
+        scope, slotBases_[scopeKind - 1] + slot, *name, pop(),
+        (flags & kDefineMutable) != 0, (flags & kDefineInitialized) != 0,
+        (flags & kDefineVar) != 0);
+    if (detail::isErrorValue(result)) return fail(result);
+    return nullptr;
+}
+
+Value* VM::opLoadSlot() {
+    const std::vector<uint8_t>& bytes = code_->bytecode;
+    if (bytes.size() - pc_ < 12) {
+        return badBytecode("load_slot: truncated operands");
+    }
+    uint32_t scopeKind = readU32(bytes.data() + pc_);
+    uint32_t slot = readU32(bytes.data() + pc_ + 4);
+    uint32_t nameIndex = readU32(bytes.data() + pc_ + 8);
+    pc_ += 12;
+    const std::string* name = stringOperand(nameIndex);
+    if (name == nullptr) return badBytecode("load_slot: name index out of range");
+    Value* result = nullptr;
+    if (Scope* scope = slotScope(scopeKind)) {
+        result = ctx_->loadLocalSlot(scope, slotBases_[scopeKind - 1] + slot,
+                                     *name);
+    }
+    // 槽位缺失（静态布局与运行期不一致）时回退按名字查找，保证语义正确。
+    if (result == nullptr) result = ctx_->load(*name);
+    if (detail::isErrorValue(result)) return fail(result);
+    Value* snapshot = immediate_->cloneValueImmediate(result);
+    if (snapshot == ctx_->oomValue()) return fail(snapshot);
+    push(snapshot);
+    return nullptr;
+}
+
+Value* VM::opStoreSlot() {
+    const std::vector<uint8_t>& bytes = code_->bytecode;
+    if (bytes.size() - pc_ < 12) {
+        return badBytecode("store_slot: truncated operands");
+    }
+    uint32_t scopeKind = readU32(bytes.data() + pc_);
+    uint32_t slot = readU32(bytes.data() + pc_ + 4);
+    uint32_t nameIndex = readU32(bytes.data() + pc_ + 8);
+    pc_ += 12;
+    const std::string* name = stringOperand(nameIndex);
+    if (name == nullptr) return badBytecode("store_slot: name index out of range");
+    if (stack_.empty()) return badBytecode("store_slot: operand stack underflow");
+    Value* value = pop();
+    Value* result = nullptr;
+    if (Scope* scope = slotScope(scopeKind)) {
+        result = ctx_->storeLocalSlot(scope, slotBases_[scopeKind - 1] + slot,
+                                      *name, value);
+    }
+    if (result == nullptr) result = ctx_->store(*name, value);
+    if (detail::isErrorValue(result)) return fail(result);
+    return nullptr;
+}
+
+Value* VM::opUpdateSlot() {
+    const std::vector<uint8_t>& bytes = code_->bytecode;
+    if (bytes.size() - pc_ < 16) {
+        return badBytecode("update_slot: truncated operands");
+    }
+    uint32_t scopeKind = readU32(bytes.data() + pc_);
+    uint32_t slot = readU32(bytes.data() + pc_ + 4);
+    uint32_t nameIndex = readU32(bytes.data() + pc_ + 8);
+    uint32_t flags = readU32(bytes.data() + pc_ + 12);
+    pc_ += 16;
+    const std::string* name = stringOperand(nameIndex);
+    if (name == nullptr) return badBytecode("update_slot: name index out of range");
+    return updateSlot(scopeKind, slot, *name, (flags & 1u) != 0,
+                      (flags & 2u) != 0);
+}
+
+Value* VM::updateSlot(uint32_t scopeKind, uint32_t slot,
+                      const std::string& name, bool increment, bool postfix) {
+    Scope* scope = slotScope(scopeKind);
+    const uint32_t absolute =
+        static_cast<uint32_t>(slotBases_[scopeKind - 1]) + slot;
+    Value* binding = nullptr;
+    if (scope != nullptr) {
+        binding = ctx_->loadLocalSlot(scope, absolute, name);
+        if (binding != nullptr && detail::isErrorValue(binding)) return fail(binding);
+    }
+    const bool useSlot = binding != nullptr;
+    if (!useSlot) {
+        binding = ctx_->load(name);
+        if (detail::isErrorValue(binding)) return fail(binding);
+    }
+    TempValueRef bindingPin(immediate_, binding);
+    auto storeUpdated = [&](Value* updated) -> Value* {
+        Value* stored = nullptr;
+        if (useSlot) {
+            stored = ctx_->storeLocalSlot(scope, absolute, name, updated);
+        }
+        if (stored == nullptr) stored = ctx_->store(name, updated);
+        return stored;
+    };
+    if (binding->type()->kind() == TypeKind::Number) {
+        const double n = detail::numberValue(binding);
+        Value* updated =
+            immediate_->createImmediateNumber(increment ? n + 1.0 : n - 1.0);
+        if (detail::isErrorValue(updated)) return fail(updated);
+        TempValueRef updatedPin(immediate_, updated);
+        Value* stored = storeUpdated(updated);
+        if (detail::isErrorValue(stored)) return fail(stored);
+        push(postfix ? immediate_->createImmediateNumber(n) : updated);
+        return nullptr;
+    }
+    Value* old = immediate_->cloneValueImmediate(binding);
+    if (old == ctx_->oomValue()) return fail(old);
+    TempValueRef oldPin(immediate_, old);
+    Value* numeric = detail::toNumericValue(ctx_, old);
+    if (detail::isErrorValue(numeric)) return fail(numeric);
+    TempValueRef numericPin(immediate_, numeric);
+    Value* one = numeric->type()->kind() == TypeKind::BigInt
+                     ? immediate_->createImmediateBigInt(neo::bigint::BigInt(1))
+                     : immediate_->createImmediateNumber(1.0);
+    if (detail::isErrorValue(one)) return fail(one);
+    TempValueRef onePin(immediate_, one);
+    Value* updated = ctx_->binaryOp(
+        increment ? BinaryOperator::Add : BinaryOperator::Sub, numeric, one);
+    if (detail::isErrorValue(updated)) return fail(updated);
+    if (detail::isInterruptValue(updated)) return updated;
+    TempValueRef updatedPin(immediate_, updated);
+    Value* stored = storeUpdated(updated);
+    if (detail::isErrorValue(stored)) return fail(stored);
+    push(postfix ? numeric : updated);
+    return nullptr;
 }
 
 Value* VM::updateIdentifier(const std::string& name, bool increment,
@@ -2925,6 +3112,8 @@ Value* VM::opPushVarScope() {
     Scope* scope = ctx_->pushNewScope(ctx_->current());
     if (scope == nullptr) return ctx_->oomValue();
     scope->setFlag("var-scope");
+    // 函数体作用域（ADR-070）：槽位指令按 (scopeKind=2) 寻址此作用域。
+    slotScopes_[1] = scope;
     return nullptr;
 }
 

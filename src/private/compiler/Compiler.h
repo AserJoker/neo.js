@@ -28,6 +28,11 @@
 #include <utility>
 #include <vector>
 
+namespace neo::sema {
+struct IdentifierBinding;
+struct FunctionLayout;
+}  // namespace neo::sema
+
 namespace neo::compiler {
 
 // 私有名声明种类（编译期决定发射哪条私有访问指令）。
@@ -202,6 +207,16 @@ private:
     bool isGlobalFastBinding(const frontend::Node& identifier) const;
     // 逻辑赋值（&&= ||= ??=）：栈顶是待测值，弹出并返回“短路保留旧值”跳转。
     uint32_t emitLogicalShortCircuit(frontend::AssignmentOperator op);
+    // —— 函数级槽位（ADR-070 Phase 1）——
+    // 标识符引用可槽位化时返回其解析标注（slotScope/slot 有效）。
+    const sema::IdentifierBinding* slotBindingRef(
+        const frontend::Node& identifier) const;
+    // 名字在当前函数布局的指定作用域中有静态槽位时返回 true 并写 slot。
+    bool functionSlot(const std::unordered_map<std::string, uint32_t>& layout,
+                      const std::string& name, uint32_t& slot) const;
+    // 栈顶值定义绑定：命中函数体布局走 define_slot，否则按名字 define。
+    void emitDefineFromStack(const std::string& name, bool mutableBinding,
+                             bool initialized, bool varBinding);
     void compileUpdateExpression(const frontend::UpdateExpression& node);
 
     // —— 函数体 ——
@@ -220,7 +235,8 @@ private:
                              const frontend::Node& body, bool arrow,
                              bool initInstanceElements = false,
                              bool hasArguments = false, bool strict = false,
-                             bool generatorBody = false);
+                             bool generatorBody = false,
+                             frontend::NodeId functionId = 0);
     // Annex B.3.3：if 子句/标签函数声明按 var 语义创建并写入变量环境。
     void compileAnnexBFunction(const frontend::FunctionDeclaration& function,
                                bool blockScoped);
@@ -273,15 +289,19 @@ private:
     //   直接 let/const → uninitialized 槽（TDZ）；
     //   直接函数声明 → 先建 undefined 槽，再创建函数并 store（支持互相引用）。
     void hoistScope(const frontend::NodeList& body, bool varScope,
-                    bool annexB = false);
+                    bool annexB = false, bool functionBody = false);
     // 模块三段式拆分：建槽（var/let/const/函数占位）与函数对象创建分开发射。
-    void hoistSlots(const frontend::NodeList& body, bool varScope);
+    // functionBody 表示 body 正是当前函数的顶层语句表（其词法/函数声明
+    // 属于 FunctionBody 静态作用域，可走槽位指令）。
+    void hoistSlots(const frontend::NodeList& body, bool varScope,
+                    bool functionBody = false);
     // eval：var 槽与词法槽分开提升（sloppy 模式 var 进调用方变量环境）。
     // outNames 非空时回填本次建槽的 var 名（供函数声明去重）。
     void hoistVarSlots(const frontend::NodeList& body, bool declare,
                        std::unordered_set<std::string>* outNames = nullptr);
     void hoistLexicalSlots(const frontend::NodeList& body,
-                           bool globalLexical = false);
+                           bool globalLexical = false,
+                           bool functionBody = false);
     void hoistFunctions(const frontend::NodeList& body, bool annexB = false);
     void checkGlobalScriptDeclarations(const frontend::NodeList& body);
     void checkEvalGlobalFunctions(const frontend::NodeList& body);
@@ -362,6 +382,10 @@ private:
     bool inFieldInitializer_ = false;
     // 当前函数有隐式 arguments 绑定：var arguments 是 no-op，不重复建槽。
     bool hasArgumentsBinding_ = false;
+    // 当前函数的静态槽位布局（ADR-070 Phase 1）：nullptr 表示不槽位化。
+    const sema::FunctionLayout* layout_ = nullptr;
+    // 当前函数是否允许槽位指令（布局存在、非直接 eval 程序）。
+    bool slotOps_ = false;
     // 当前函数形参名：var 声明与形参同名时是 no-op（§10.2.1.2）。
     const std::unordered_set<std::string>* paramNames_ = nullptr;
     // 当前代码是否严格模式（决定 Annex B 块级函数是否额外建 var 绑定）。

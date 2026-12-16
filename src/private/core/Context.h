@@ -845,6 +845,14 @@ public:
     Value* storeToSlot(Value* slot, std::string_view name,
                        Value* source) override;
     Value* loadFromSlot(Value* slot, std::string_view name) override;
+    Value* defineLocalSlot(Scope* scope, uint32_t slot,
+                           std::string_view name, Value* source,
+                           bool mutableBinding, bool initialized,
+                           bool varBinding) override;
+    Value* loadLocalSlot(Scope* scope, uint32_t slot,
+                         std::string_view name) override;
+    Value* storeLocalSlot(Scope* scope, uint32_t slot, std::string_view name,
+                          Value* source) override;
 
     // eval（§19.2.1）
     Value* declareVar(std::string_view name) override;

@@ -477,11 +477,25 @@ enum class OpCode : uint16_t {
     // 同 UpdateLocal，但名字是 Script 顶层 var/函数：读写都走全局对象属性
     // 记录（load_global + store_global），跳过中间作用域。
     UpdateGlobal,
+    // —— 函数级槽位（ADR-070 Phase 1）——
+    // u32 scopeKind（1=参数作用域，2=函数体作用域），u32 count：
+    // 在指定执行作用域的末尾预留 count 个槽位，并记下该区间基线。
+    ReserveSlots,
+    // u32 scopeKind, u32 slot, u32 nameIndex, u32 flags：[value] → []。
+    // 在基线 + slot 处定义绑定（flags 同 define）。
+    DefineSlot,
+    // u32 scopeKind, u32 slot, u32 nameIndex：[] → [value]（读取快照）。
+    LoadSlot,
+    // u32 scopeKind, u32 slot, u32 nameIndex：[value] → []。
+    StoreSlot,
+    // u32 scopeKind, u32 slot, u32 nameIndex, u32 flags：[] → [result]。
+    // flags: bit0 = 自增（1）/ 自减（0）；bit1 = 后缀（1）/ 前缀（0）。
+    UpdateSlot,
 };
 
 // 指令总数（分派表大小）。
 inline constexpr size_t kOpCodeCount =
-    static_cast<size_t>(OpCode::UpdateGlobal) + 1;
+    static_cast<size_t>(OpCode::UpdateSlot) + 1;
 
 // Define 的 flags 位。未置位即 false：
 //   mutable    —— 绑定可被 store 改写（const 为 false）

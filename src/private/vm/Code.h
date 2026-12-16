@@ -354,6 +354,53 @@ struct Code {
         return pc;
     }
 
+    // —— 函数级槽位（ADR-070 Phase 1）——
+    // scopeKind：1=参数作用域，2=函数体作用域。
+    uint32_t reserveSlots(uint32_t scopeKind, uint32_t count) {
+        uint32_t pc = emitOp(OpCode::ReserveSlots);
+        emitU32(scopeKind);
+        emitU32(count);
+        return pc;
+    }
+    uint32_t defineSlot(uint32_t scopeKind, uint32_t slot,
+                        std::string_view name, bool mutableBinding = true,
+                        bool initialized = true, bool varBinding = false) {
+        uint32_t pc = emitOp(OpCode::DefineSlot);
+        emitU32(scopeKind);
+        emitU32(slot);
+        emitU32(addString(std::string(name)));
+        uint32_t flags = (mutableBinding ? kDefineMutable : 0u) |
+                         (initialized ? kDefineInitialized : 0u) |
+                         (varBinding ? kDefineVar : 0u);
+        emitU32(flags);
+        return pc;
+    }
+    uint32_t loadSlot(uint32_t scopeKind, uint32_t slot,
+                      std::string_view name) {
+        uint32_t pc = emitOp(OpCode::LoadSlot);
+        emitU32(scopeKind);
+        emitU32(slot);
+        emitU32(addString(std::string(name)));
+        return pc;
+    }
+    uint32_t storeSlot(uint32_t scopeKind, uint32_t slot,
+                       std::string_view name) {
+        uint32_t pc = emitOp(OpCode::StoreSlot);
+        emitU32(scopeKind);
+        emitU32(slot);
+        emitU32(addString(std::string(name)));
+        return pc;
+    }
+    uint32_t updateSlot(uint32_t scopeKind, uint32_t slot,
+                        std::string_view name, bool increment, bool postfix) {
+        uint32_t pc = emitOp(OpCode::UpdateSlot);
+        emitU32(scopeKind);
+        emitU32(slot);
+        emitU32(addString(std::string(name)));
+        emitU32((increment ? 1u : 0u) | (postfix ? 2u : 0u));
+        return pc;
+    }
+
     uint32_t getProp() { return emitOp(OpCode::GetProp); }
     uint32_t setProp() { return emitOp(OpCode::SetProp); }
     uint32_t deleteProp() { return emitOp(OpCode::DeleteProp); }

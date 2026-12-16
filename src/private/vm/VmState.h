@@ -65,6 +65,10 @@ struct VmState {
     neo::core::Scope* rootScope = nullptr;
     // 挂起时最内层作用域（可能是块作用域）；恢复时据此还原 current。
     neo::core::Scope* currentScope = nullptr;
+    // 函数级槽位区间（ADR-070）：参数/函数体执行作用域与序言预留的基线。
+    // 恢复时槽位指令继续按同一基线寻址；作用域指针由 execScope 子树保活。
+    neo::core::Scope* slotScopes[2] = {nullptr, nullptr};
+    uint32_t slotBases[2] = {0, 0};
     // yield* 委托中的被委托迭代器（非空表示当前挂起点属于委托）。
     neo::core::Value* delegateIterator = nullptr;
     // GetIterator 时缓存的 [[NextMethod]]。

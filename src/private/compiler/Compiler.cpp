@@ -2121,6 +2121,10 @@ void Compiler::compileExportAllDeclaration(
 // —— 表达式 ——
 
 void Compiler::compileIdentifier(const frontend::Identifier& node) {
+    if (const sema::IdentifierBinding* binding = slotBindingRef(node)) {
+        code_->loadSlot(binding->slotScope, binding->slot, node.name);
+        return;
+    }
     if (isGlobalFastBinding(node)) {
         code_->loadGlobal(node.name);
         return;
@@ -3404,6 +3408,19 @@ void Compiler::compileAssignmentExpression(
             code_->storeGlobal(name);
             return;
         }
+        // 函数级槽位（ADR-070）：静态绑定下标直接寻址，无需名字查找与
+        // 引用捕获（该程序无直接 eval / with，引用不会在 RHS 期间改变）。
+        if (const sema::IdentifierBinding* slotBinding =
+                slotBindingRef(*node.left)) {
+            if (node.left->isParenthesized()) {
+                compileExpression(*node.right);
+            } else {
+                compileNamedExpression(*node.right, name);
+            }
+            code_->dup();
+            code_->storeSlot(slotBinding->slotScope, slotBinding->slot, name);
+            return;
+        }
         // 声明式绑定：引用在 RHS 前捕获（§13.15.2），避免直接 eval 注入
         // 更内层同名 var 后写错目标。
         const bool slotRef = isDeclarativeBinding(*node.left);
@@ -3431,7 +3448,11 @@ void Compiler::compileAssignmentExpression(
     if (logical) {
         // x &&= rhs：旧值短路时保留旧值，否则求值 rhs 并写回。
         const bool globalFast = isGlobalFastBinding(*node.left);
-        if (globalFast) {
+        const sema::IdentifierBinding* slotBinding =
+            slotBindingRef(*node.left);
+        if (slotBinding != nullptr) {
+            code_->loadSlot(slotBinding->slotScope, slotBinding->slot, name);
+        } else if (globalFast) {
             code_->loadGlobal(name);
         } else {
             code_->load(name);
@@ -3440,7 +3461,10 @@ void Compiler::compileAssignmentExpression(
         uint32_t keep = emitLogicalShortCircuit(node.op);
         code_->pop();
         compileNamedExpression(*node.right, name);
-        if (globalFast) {
+        if (slotBinding != nullptr) {
+            code_->dup();
+            code_->storeSlot(slotBinding->slotScope, slotBinding->slot, name);
+        } else if (globalFast) {
             // storeGlobal 已把赋值结果压回栈。
             code_->storeGlobal(name);
         } else {
@@ -3468,6 +3492,16 @@ void Compiler::compileAssignmentExpression(
         compileExpression(*node.right);
         if (!emitCompoundBinary(node.op, node)) return;
         code_->storeGlobal(name);
+        return;
+    }
+    // 函数级槽位：直接读写同一槽位（无 eval/with 时引用不会改变）。
+    if (const sema::IdentifierBinding* slotBinding =
+            slotBindingRef(*node.left)) {
+        code_->loadSlot(slotBinding->slotScope, slotBinding->slot, name);
+        compileExpression(*node.right);
+        if (!emitCompoundBinary(node.op, node)) return;
+        code_->dup();
+        code_->storeSlot(slotBinding->slotScope, slotBinding->slot, name);
         return;
     }
     // 复合赋值：引用捕获 → 读旧值 → 右值 → 运算 → 写回同一引用。
@@ -3511,6 +3545,39 @@ bool Compiler::isGlobalFastBinding(const frontend::Node& identifier) const {
     // Script 顶层 var/函数落 global object 属性记录：无 TDZ、无声明记录，
     // 可直接查对象属性。Module 顶层绑定留在模块作用域，不能快路径。
     return !moduleCode_ && binding->objectRecordBinding;
+}
+
+const sema::IdentifierBinding* Compiler::slotBindingRef(
+    const frontend::Node& identifier) const {
+    if (!slotOps_ || layout_ == nullptr) return nullptr;
+    const auto* binding =
+        sema_.annotations.get<sema::IdentifierBinding>(identifier.id());
+    if (binding == nullptr || binding->slotScope == 0) return nullptr;
+    // 直接 eval 可向函数作用域动态插入同名绑定，静态槽位不再可靠。
+    if (binding->crossedWith) return nullptr;
+    return binding;
+}
+
+bool Compiler::functionSlot(
+    const std::unordered_map<std::string, uint32_t>& layout,
+    const std::string& name, uint32_t& slot) const {
+    if (!slotOps_ || layout_ == nullptr) return false;
+    const auto it = layout.find(name);
+    if (it == layout.end()) return false;
+    slot = it->second;
+    return true;
+}
+
+void Compiler::emitDefineFromStack(const std::string& name,
+                                   bool mutableBinding, bool initialized,
+                                   bool varBinding) {
+    uint32_t slot = 0;
+    if (layout_ != nullptr && functionSlot(layout_->body, name, slot)) {
+        code_->defineSlot(2, slot, name, mutableBinding, initialized,
+                          varBinding);
+        return;
+    }
+    code_->define(name, mutableBinding, initialized, varBinding);
 }
 
 bool Compiler::emitCompoundBinary(frontend::AssignmentOperator op,
@@ -3687,7 +3754,11 @@ void Compiler::compileUpdateExpression(
     // 标识符 ++/-- 融合为单条指令：load/toNumeric/(clone/swap)/inc/store 的
     // 逐步语义由 VM 在一条指令内完成，省去中间栈流量与分派。
     const bool increment = node.op == frontend::UpdateOperator::Increment;
-    if (isGlobalFastBinding(*node.argument)) {
+    if (const sema::IdentifierBinding* slotBinding =
+            slotBindingRef(*node.argument)) {
+        code_->updateSlot(slotBinding->slotScope, slotBinding->slot, name,
+                          increment, !node.prefix);
+    } else if (isGlobalFastBinding(*node.argument)) {
         code_->updateGlobal(name, increment, !node.prefix);
     } else {
         code_->updateLocal(name, increment, !node.prefix);
@@ -4482,7 +4553,8 @@ void Compiler::compileClassConstructor(const frontend::ClassBody& body,
         }
         if (function.body) {
             compileFunctionBody(function.params, *function.body, false,
-                                !isDerived, true, true);
+                                !isDerived, true, true, false,
+                                constructor->value->id());
         } else {
             error(*constructor->value,
                   "compiler: class constructor missing body");
@@ -5110,7 +5182,7 @@ void Compiler::compileFunctionObject(const Node& node,
     tailUnsafeDepth_ = (generator || async || isConstructor) ? 1 : 0;
     asyncGeneratorBody_ = generator && async;
     compileFunctionBody(params, body, arrow || method, false, !arrow, strict,
-                        generator);
+                        generator, node.id());
     asyncGeneratorBody_ = savedAsyncGeneratorBody;
     tailUnsafeDepth_ = savedTailUnsafe;
     inFieldInitializer_ = savedInFieldInitializer;
@@ -5269,9 +5341,23 @@ void Compiler::compileFunctionBody(const frontend::NodeList& params,
                                    const Node& body, bool arrow,
                                    bool initInstanceElements,
                                    bool hasArguments, bool strict,
-                                   bool generatorBody) {
+                                   bool generatorBody,
+                                   frontend::NodeId functionId) {
     // 函数体是独立执行上下文：不写外层 eval 的完成值槽。
     ++functionDepth_;
+    const sema::FunctionLayout* savedLayout = layout_;
+    const bool savedSlotOps = slotOps_;
+    layout_ = sema_.annotations.get<sema::FunctionLayout>(functionId);
+    // 直接 eval 可向函数作用域动态插入同名绑定，静态槽位不再可靠：整函数
+    // 回退到按名字路径。eval 代码本身继承调用方环境，同样不槽位化。
+    const auto* programInfo =
+        sema_.annotations.get<sema::ProgramInfo>(program_.id());
+    slotOps_ = layout_ != nullptr && !options_.eval &&
+               program_.sourceType != SourceType::Eval &&
+               (programInfo == nullptr || !programInfo->hasDirectEval);
+    if (slotOps_ && layout_->argumentsSlotCount > 0) {
+        code_->reserveSlots(1, layout_->argumentsSlotCount);
+    }
     const bool savedEvalCompletion = evalCompletion_;
     evalCompletion_ = false;
     const bool savedGlobalCode = globalCode_;
@@ -5287,7 +5373,12 @@ void Compiler::compileFunctionBody(const frontend::NodeList& params,
     auto defineParam = [&](const std::string& name) {
         if (!definedParams.insert(name).second) return;
         code_->pushUninitialized();
-        code_->define(name, true, false, true);
+        uint32_t slot = 0;
+        if (layout_ != nullptr && functionSlot(layout_->arguments, name, slot)) {
+            code_->defineSlot(1, slot, name, true, false, true);
+        } else {
+            code_->define(name, true, false, true);
+        }
     };
     for (const frontend::NodePtr& param : params) {
         if (!param) continue;
@@ -5353,6 +5444,9 @@ void Compiler::compileFunctionBody(const frontend::NodeList& params,
     }
 
     code_->pushVarScope();
+    if (slotOps_ && layout_->bodySlotCount > 0) {
+        code_->reserveSlots(2, layout_->bodySlotCount);
+    }
 
     // 生成器参数绑定在调用时同步完成；BodyStart 让调用方在此保存现场、
     // 创建协程，函数体待首次 next() 才执行（§27.5.1.1 / §27.6.1.1）。
@@ -5366,6 +5460,8 @@ void Compiler::compileFunctionBody(const frontend::NodeList& params,
         hasArgumentsBinding_ = savedHasArguments;
         strict_ = savedStrict;
         globalCode_ = savedGlobalCode;
+        layout_ = savedLayout;
+        slotOps_ = savedSlotOps;
         --functionDepth_;
         return;
     }
@@ -5378,7 +5474,7 @@ void Compiler::compileFunctionBody(const frontend::NodeList& params,
         const auto savedGated = gatedAnnexBFunctions_;
         gatedAnnexBFunctions_.clear();
         if (!strict_) computeAnnexBGated(block.body, definedParams);
-        hoistScope(block.body, true);
+        hoistScope(block.body, true, false, true);
         paramNames_ = savedParamNames;
         for (const frontend::NodePtr& statement : block.body) {
             if (statement) compileStatement(*statement);
@@ -5395,6 +5491,8 @@ void Compiler::compileFunctionBody(const frontend::NodeList& params,
     hasArgumentsBinding_ = savedHasArguments;
     strict_ = savedStrict;
     globalCode_ = savedGlobalCode;
+    layout_ = savedLayout;
+    slotOps_ = savedSlotOps;
     --functionDepth_;
 }
 
@@ -5432,15 +5530,16 @@ bool Compiler::usesDefaultSlot(
 }
 
 void Compiler::hoistScope(const frontend::NodeList& body, bool varScope,
-                          bool annexB) {
-    hoistSlots(body, varScope);
+                          bool annexB, bool functionBody) {
+    hoistSlots(body, varScope, functionBody);
     hoistFunctions(body, annexB);
 }
 
-void Compiler::hoistSlots(const frontend::NodeList& body, bool varScope) {
+void Compiler::hoistSlots(const frontend::NodeList& body, bool varScope,
+                          bool functionBody) {
     std::unordered_set<std::string> varNames;
     if (varScope) hoistVarSlots(body, false, &varNames);
-    hoistLexicalSlots(body, varScope && globalCode_);
+    hoistLexicalSlots(body, varScope && globalCode_, functionBody);
 
     // 直接函数声明：先建 undefined 槽（函数对象在 hoistFunctions 创建）。
     for (const frontend::NodePtr& statement : body) {
@@ -5474,7 +5573,11 @@ void Compiler::hoistSlots(const frontend::NodeList& body, bool varScope) {
             code_->defineIfMissing(name);
         } else {
             code_->pushUndefined();
-            code_->define(name, true, true, true);
+            if (functionBody) {
+                emitDefineFromStack(name, true, true, true);
+            } else {
+                code_->define(name, true, true, true);
+            }
         }
     }
 }
@@ -5504,13 +5607,13 @@ void Compiler::hoistVarSlots(const frontend::NodeList& body, bool declare,
             code_->declareGlobalVar(name);
         } else {
             code_->pushUndefined();
-            code_->define(name, true, true, true);
+            emitDefineFromStack(name, true, true, true);
         }
     }
 }
 
 void Compiler::hoistLexicalSlots(const frontend::NodeList& body,
-                                 bool globalLexical) {
+                                 bool globalLexical, bool functionBody) {
     // 直接 let/const：建 uninitialized 槽（TDZ）。
     for (const frontend::NodePtr& statement : body) {
         const Node* declaration = statement ? declarationOf(*statement)
@@ -5526,6 +5629,8 @@ void Compiler::hoistLexicalSlots(const frontend::NodeList& body,
                 if (globalLexical) {
                     code_->checkGlobalLexical(name);
                     code_->defineGlobalLexical(name, true, false);
+                } else if (functionBody) {
+                    emitDefineFromStack(name, true, false, false);
                 } else {
                     code_->define(name, true, false);
                 }
@@ -5556,6 +5661,8 @@ void Compiler::hoistLexicalSlots(const frontend::NodeList& body,
                 if (globalLexical) {
                     code_->checkGlobalLexical(name);
                     code_->defineGlobalLexical(name, mutableBinding, false);
+                } else if (functionBody) {
+                    emitDefineFromStack(name, mutableBinding, false, false);
                 } else {
                     code_->define(name, mutableBinding, false);
                 }

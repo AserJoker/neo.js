@@ -235,6 +235,17 @@ private:
     neo::core::Value* opStoreGlobalVar();
     neo::core::Value* opUpdateLocal();
     neo::core::Value* opUpdateGlobal();
+    // —— 函数级槽位（ADR-070 Phase 1）——
+    neo::core::Value* opReserveSlots();
+    neo::core::Value* opDefineSlot();
+    neo::core::Value* opLoadSlot();
+    neo::core::Value* opStoreSlot();
+    neo::core::Value* opUpdateSlot();
+    // scopeKind → 执行作用域（1=参数作用域，2=函数体作用域）；无效返回 nullptr。
+    neo::core::Scope* slotScope(uint32_t scopeKind) const;
+    neo::core::Value* updateSlot(uint32_t scopeKind, uint32_t slot,
+                                 const std::string& name, bool increment,
+                                 bool postfix);
     // UpdateLocal/UpdateGlobal 共享实现：global 决定读写走 load/store 还是
     // loadGlobal/storeGlobal。
     neo::core::Value* updateIdentifier(const std::string& name, bool increment,
@@ -426,6 +437,11 @@ private:
     // 本次执行的入口作用域与模块根作用域（借用，V0 仅记录）。
     neo::core::Scope* entryScope_ = nullptr;
     neo::core::Scope* rootScope_ = nullptr;
+    // 函数级槽位区间（ADR-070 Phase 1）：[1]=参数作用域（execScope），
+    // [2] 索引为 1；[1] 为函数体作用域（push_var_scope）。基线为序言
+    // 预留区间在 slots_ 中的起始下标。
+    neo::core::Scope* slotScopes_[2] = {nullptr, nullptr};
+    uint32_t slotBases_[2] = {0, 0};
 };
 
 }  // namespace neo::vm

@@ -25,6 +25,7 @@
 
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace neo::sema {
@@ -51,6 +52,20 @@ struct IdentifierBinding final : IMeta {
     // 绑定是 Script 顶层 var/函数（运行期落 global object 属性记录）。
     // 这类名字可跳过中间作用域，直接查全局对象属性（无 TDZ、无声明记录）。
     bool objectRecordBinding = false;
+    // 函数级槽位访问（ADR-070 Phase 1）：0=不可用，1=FunctionArguments，
+    // 2=FunctionBody。仅同函数内（Local）、未跨越 with 的引用可用。
+    uint8_t slotScope = 0;
+    uint32_t slot = 0;
+};
+
+// 函数级布局：参数作用域与函数体作用域的名字→槽位下标（ADR-070）。
+// Compiler 据此把函数级声明的 define/initialize 与标识符读写改为槽位指令。
+struct FunctionLayout final : IMeta {
+    std::unordered_map<std::string, uint32_t> arguments;
+    std::unordered_map<std::string, uint32_t> body;
+    // 两个函数级作用域的槽位总数（Compiler 据此在序言预留槽位区间）。
+    uint32_t argumentsSlotCount = 0;
+    uint32_t bodySlotCount = 0;
 };
 
 // 程序级标注：ResolvePass 结束时写入，供 Compiler 判定快路径是否安全。

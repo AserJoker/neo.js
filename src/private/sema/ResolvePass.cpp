@@ -224,6 +224,24 @@ public:
     void finish() {
         annotations_.emplace<ProgramInfo>(programId_).hasDirectEval =
             anyDirectEval_;
+        // 函数级布局：参数与函数体作用域的名字→槽位（ADR-070 Phase 1）。
+        for (const auto& entry : graph_.functions) {
+            // static block 只有一个作用域（arguments 为空），不参与函数级
+            // 槽位布局；其 var 仍按名字路径处理。
+            if (entry.second.arguments == nullptr ||
+                entry.second.body == nullptr) {
+                continue;
+            }
+            auto& layout = annotations_.emplace<FunctionLayout>(entry.first);
+            for (const auto& binding : entry.second.arguments->bindings) {
+                layout.arguments[binding.first] = binding.second.slot;
+            }
+            for (const auto& binding : entry.second.body->bindings) {
+                layout.body[binding.first] = binding.second.slot;
+            }
+            layout.argumentsSlotCount = entry.second.arguments->slotCount;
+            layout.bodySlotCount = entry.second.body->slotCount;
+        }
         for (auto& entry : captures_) {
             if (entry.first == programId_) continue;
             std::vector<std::string> names(entry.second.begin(),
@@ -440,6 +458,19 @@ private:
             bindingOwner == programId_ &&
             (binding.kind == ShadowBindingKind::Var ||
              binding.kind == ShadowBindingKind::Function);
+        // 函数级槽位：仅同函数内、未跨越 with 的引用。参数与函数体绑定
+        // 分别落在 execScope / varScope；arguments 与函数名走名字回退。
+        if (location == BindingLocation::Local && crossedWith == nullptr &&
+            binding.kind != ShadowBindingKind::Arguments &&
+            binding.kind != ShadowBindingKind::FunctionName) {
+            if (found->kind == ShadowScopeKind::FunctionArguments) {
+                annotation.slotScope = 1;
+                annotation.slot = binding.slot;
+            } else if (found->kind == ShadowScopeKind::FunctionBody) {
+                annotation.slotScope = 2;
+                annotation.slot = binding.slot;
+            }
+        }
 
         if (binding.kind == ShadowBindingKind::Arguments) {
             annotations_.emplace<FunctionInfo>(bindingOwner).usesArguments =

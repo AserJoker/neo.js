@@ -4734,6 +4734,77 @@ Value* Context::storeToSlot(Value* slot, std::string_view name,
     return nullptr;
 }
 
+Value* Context::defineLocalSlot(Scope* scope, uint32_t slot,
+                               std::string_view name, Value* source,
+                               bool mutableBinding, bool initialized,
+                               bool varBinding) {
+    if (scope == nullptr) return nullptr;
+    if (isErrorValue(source)) return source;
+    // 槽位已存在同名绑定：静态布局与运行期不一致（不应发生），回退到
+    // 按名字定义会让调用方误以为成功；这里明确报错以便暴露问题。
+    if (scope->bindingKind(name) != Scope::BindingKind::None) {
+        return detail::errorOf(this, ErrorKind::SyntaxError,
+                               "Identifier '" + std::string(name) +
+                                   "' has already been declared");
+    }
+    IData* cloned = cloneForNewValue(source);
+    if (cloned == nullptr) return oomValue_;
+    Value* value = createValueRaw(source->type(), cloned);
+    if (value == nullptr) {
+        gc_->releaseData(cloned);
+        return oomValue_;
+    }
+    if (!scope->defineAtSlot(slot, name, value, mutableBinding, initialized,
+                             varBinding)) {
+        gc_->releaseData(cloned);
+        return detail::errorOf(this, ErrorKind::SyntaxError,
+                               "Identifier '" + std::string(name) +
+                                   "' has already been declared");
+    }
+    return value;
+}
+
+Value* Context::loadLocalSlot(Scope* scope, uint32_t slot,
+                              std::string_view name) {
+    if (scope == nullptr || !scope->hasSlot(slot)) return nullptr;
+    Scope::Binding* binding = &scope->slotAt(slot);
+    Value* target = binding->value;
+    if (!binding->initialized ||
+        (binding->sharedTdz &&
+         target->type()->kind() == TypeKind::Uninitialized)) {
+        return detail::referenceError(
+            this, "Cannot access '" + std::string(name) +
+                      "' before initialization");
+    }
+    return target;
+}
+
+Value* Context::storeLocalSlot(Scope* scope, uint32_t slot,
+                               std::string_view name, Value* source) {
+    if (scope == nullptr || !scope->hasSlot(slot)) return nullptr;
+    if (isErrorValue(source)) return source;
+    Scope::Binding* binding = &scope->slotAt(slot);
+    Value* target = binding->value;
+    if (!binding->initialized ||
+        (binding->sharedTdz &&
+         target->type()->kind() == TypeKind::Uninitialized)) {
+        return detail::referenceError(
+            this, "Cannot access '" + std::string(name) +
+                      "' before initialization");
+    }
+    if (!binding->mutableBinding) {
+        if (binding->assignmentSilent && !hasFlag("strict")) return source;
+        return detail::typeError(
+            this, "Assignment to constant variable '" + std::string(name) +
+                      "'");
+    }
+    IData* cloned = cloneForNewValue(source);
+    if (cloned == nullptr) return oomValue_;
+    IData* old = target->replaceMeta(source->type(), cloned);
+    gc_->releaseData(old);
+    return target;
+}
+
 Value* Context::store(std::string_view name, Value* source) {
     NEO_PERF_SCOPE(ctx_store);
     // Exception/Fatal 永远不出现在左右值，提前透传

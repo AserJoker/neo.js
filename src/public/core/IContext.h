@@ -1463,6 +1463,19 @@ public:
     // 槽位已不属于任何绑定返回 nullptr（调用方回退到 load(name)）。
     virtual Value* loadFromSlot(Value* slot, std::string_view name) = 0;
 
+    // —— 函数级槽位（ADR-070）——
+    // scope 为参数/函数体执行作用域，slot 为编译期静态下标经序言基线换算后
+    // 的绝对槽位下标。绑定缺失时返回 nullptr，调用方回退到按名字的路径。
+    virtual Value* defineLocalSlot(Scope* scope, uint32_t slot,
+                                   std::string_view name, Value* source,
+                                   bool mutableBinding, bool initialized,
+                                   bool varBinding) = 0;
+    virtual Value* loadLocalSlot(Scope* scope, uint32_t slot,
+                                 std::string_view name) = 0;
+    // 成功返回写入的槽位 Value；缺失返回 nullptr；TDZ/const 返回错误值。
+    virtual Value* storeLocalSlot(Scope* scope, uint32_t slot,
+                                  std::string_view name, Value* source) = 0;
+
     // —— eval（§19.2.1）——
     // declareVar: eval 的 var 声明——只在变量环境缺失时建 undefined 槽，
     // 已有绑定保持原值。成功返回 nullptr，失败返回错误值。
