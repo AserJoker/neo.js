@@ -1,0 +1,176 @@
+# ADR-070: 环境记录 + 静态槽位的分层执行模型
+
+- 状态: 提议 (2026-12-16)，待评审后分阶段实施
+- 决策者: aserjoker（项目负责人） + CodeAgent
+- 关联: ADR-012（Scope 树）、ADR-013（闭包作用域）、ADR-014（TDZ）、
+  ADR-019（赋值语义）、ADR-025（两遍 walk）、ADR-044（从作用域树可达）、
+  ADR-045/046（协程/挂起）、ADR-047（私有槽）、ADR-059（模块绑定）、
+  ADR-065（Value 两域所有权）、ADR-068（L3 立即数化）
+
+## 背景
+
+当前运行期把**所有**绑定统一存放在 `Scope::namedValues_`
+（`unordered_map<string, Binding>`）中：参数、函数体局部 `var/let/const`、
+块级绑定、模块绑定、全局声明绑定都走同一个名字寻址表。`Context::load/store`
+沿 `parent` 链逐层按名字哈希查找。
+
+这带来两个结构性成本：
+
+1. **编译器已知的答案被丢弃**。Sema 已经标注了 `Local/Captured` 与绑定所属
+   ShadowScope（`ResolvePass.h` 的 `IdentifierBinding`），但 `compileIdentifier`
+   仍只发射 `load(name)`，运行期重新按名字解析。
+2. **Scope 职责过载**。`Scope` 同时是语义环境记录、GC 根集合（`values_`）、
+   所有权/分配单元（`children_`）与全部绑定的存储（`namedValues_`）。
+   `Scope.h` 中 7 个容器、每次函数调用建 `execScope` 并逐声明建 map 条目，
+   使得 `ctx_load/ctx_store/scope_push/scope_pop` 长期占据热点前列。
+
+URI 基准上微优化已到边际：`load_global/store_global` 只覆盖全局对象记录，
+函数局部访问仍是名字哈希 + 链遍历。**继续在名字寻址上加特判收益有限。**
+
+## 关键洞察
+
+失败的不是「环境记录」抽象，而是**没有把静态存储与动态环境分开**。
+
+- 规范的 Environment Record 是语义概念，必须保留（with/eval/import/全局/闭包）。
+- 但静态可解析的绑定（Local/Captured）不需要名字寻址，它们可以用
+  「作用域深度 + 槽位下标」直接寻址——这正是传统 env+slot 模型。
+- 因此目标是**降级 Scope**：从「所有绑定的存储」降为「动态环境 + 可恢复帧的
+  容器」，把静态绑定搬进索引槽位。不是推倒重写。
+
+## 决策
+
+### 1. 三层职责
+
+| 层 | 职责 | 寻址方式 | 生命周期 |
+|---|---|---|---|
+| **Environment** | 动态环境记录：with / import / 全局对象记录 / 动态 var | 名字 | 现 Scope 树 |
+| **Frame** | 函数调用帧：参数、局部、临时、块级槽位 | `(depth, slot)` | 随调用；可挂起（generator/async） |
+| **Cell** | 被闭包共享的可变绑定 | `(depth, slot)` 指向同一 Cell | 与捕获闭包同寿 |
+
+`Scope` 保留 Environment 与 Frame 容器两个角色，但 `namedValues_` 不再是
+静态绑定的主存储，只作为**动态回退索引**惰性建立。
+
+### 2. 槽位编号与作用域对齐
+
+- ScopePass 为每个 `ShadowScope` 分配 `slotCount`，为其中每个 `ShadowBinding`
+  分配 `slot`（声明序，从 0 开始）。
+- 编译器在每个静态作用域入口发射 `enter_scope <slotCount>`，运行期
+  `Scope::slots_` 一次性 resize 到该长度。
+- 标识符访问发射 `load_slot <depth, slot>` / `store_slot <depth, slot>`；
+  `depth` 是编译期从当前静态作用域到绑定所属作用域的层数。
+- **对齐不变式**：使用槽位的代码路径上，运行期作用域层数必须与静态
+  ShadowScope 层数一致。为此：
+  - 编译器已为 block/catch/for-let 发射 `pushScope`；改为携带 `slotCount`。
+  - 函数体静态作用域 ↔ 调用期 `execScope`（一一对应）。
+  - `scriptScope` 不承载静态绑定，不参与 depth 计数。
+  - for-let 的「逐迭代 vs 复用」两种形态都只对应一层运行期作用域；
+    当绑定被槽位化时，若复用会破坏 depth，则强制逐迭代（或反之，
+    统一为复用 + 显式重置槽位），在实现阶段二选一并加断言。
+
+### 3. 运行时数据结构
+
+```cpp
+struct Binding {
+    Value* value = nullptr;
+    bool mutableBinding = true;
+    bool initialized = true;   // false = TDZ
+    bool varBinding = false;
+    // ...现有字段保留
+};
+
+class Scope {
+    std::vector<Binding> slots_;        // 静态绑定主存储
+    std::unordered_map<string, uint32_t> slotIndex_;  // 惰性：eval/with 回退
+    // namedValues_ 仅保留动态注入绑定（直接 eval 的 var/函数）
+};
+```
+
+- `define_slot/initialize_slot` 写入 `slots_[i]`，同时登记 `values_` 作为根。
+- TDZ/const/参数映射仍由 `Binding` 元数据表达，语义不变。
+- `slotIndex_` 仅在直接 eval 或 with 需要按名字访问本作用域时构建。
+
+### 4. 捕获（Phase 3）
+
+- 未被捕获的绑定：`(depth, slot)` 直接访问所属 Scope 的 `slots_`。
+- 被捕获的绑定：owner Scope 已被闭包作用域孤立化并挂载，`depth` 访问仍然成立。
+  - 若同一绑定被多个闭包共享且需活绑定语义，则 slot 存放 `Cell`（共享
+    `Value*` 槽位），闭包持有 Cell 引用。
+- 直接 eval：所在函数一旦 `hasDirectEval`，该函数整体回退名字路径（沿用现有标注）。
+- with：跨越 with 的引用已由 `crossedWith` 标注，回退名字路径；with 作用域
+  自身仍占一个 depth（无槽位）。
+
+### 5. generator / async
+
+- 帧就是 `execScope` 的 `slots_`：挂起时随作用域孤立化保留，恢复时原样可用。
+- 不引入原生栈帧/寄存器，避免破坏 ADR-045 的可恢复帧模型。
+
+### 6. 指令集
+
+新增（或扩展现有）：
+
+| 指令 | 语义 |
+|---|---|
+| `enter_scope <u32 slotCount>` | push 作用域并按需分配槽位 |
+| `define_slot <u32 index>, <u32 flags>` | `[value] → []`，写槽（含 TDZ/const 元数据） |
+| `initialize_slot <u32 index>` | `[value] → []`，TDZ 初始化 |
+| `load_slot <u32 depth, u32 index>` | `[] → [value]`，快照语义同 `load` |
+| `store_slot <u32 depth, u32 index>` | `[value] → [value]` |
+| `load_slot_ref / store_slot_ref` | 复合赋值引用捕获（depth,index） |
+
+现有 `resolve_slot/load_slot_ref/store_slot_ref` 按名字实现，改造为
+`(depth,index)` 的直接实现。
+
+## 分阶段实施
+
+### Phase 1（窄验证，先做）
+只覆盖**函数体内层（owner == 当前函数作用域）的 `var/函数/顶层 let/const`
+与参数**，depth 恒为 0，不涉及块级嵌套与捕获。
+- ScopePass 标注声明节点的槽位（新增声明处标注，或复用 ShadowBinding 表）。
+- Compiler 在函数体入口发射 `enter_scope`，参数/提升/声明改 `*_slot`。
+- 访问仍保留名字回退（`hasDirectEval`、with、未标注）。
+- 验收：新增「函数局部变量密集」基准，`ctx_load/ctx_store` 下降；
+  ctest + 定向 test262 全绿。
+
+### Phase 2（块级 + depth）
+- block/catch/for-let 槽位化，建立静态↔运行期对齐断言。
+- 复合赋值/更新表达式改 `load_slot_ref/store_slot_ref (depth,index)`。
+
+### Phase 3（捕获）
+- Captured 改 `(depth,slot)`；必要时引入 Cell。
+- 覆盖闭包/for-let 逐迭代/参数映射。
+
+### Phase 4（帧瘦身，可与 2/3 交错）
+- `children_` 改侵入式链表/vector；容器惰性分配；
+- 合并不必要的运行期作用域；评估 computed-goto 分派。
+
+## 度量与验收
+
+- 基准：新增「函数局部密集」「闭包捕获」「属性/数组读写」三个基准，
+  与 URI 全局基准分开报告。
+- 指标：`vm_run` + PerfProbe `ctx_load/ctx_store/scope_push/scope_pop`。
+- 每阶段门槛：ctest 全绿；定向 test262 套件全绿；无 GC gauge 累积；
+  单阶段 `ctx_load+ctx_store` 相对上一阶段下降 ≥ 15%（否则回退）。
+
+## 风险
+
+1. **静态↔运行期作用域不对齐**导致 depth 错位：用 `enter_scope` 与断言强制。
+2. **TDZ/const/参数映射**语义回归：槽位仍复用 `Binding` 元数据，逐用例覆盖。
+3. **直接 eval / with**：整函数回退，不追求快路径。
+4. **GC 根**：`slots_` 中的值必须继续登记/扫描，漏登记会造成悬垂。
+5. **generator/async 挂起**：帧随作用域孤立化，禁止引入原生栈帧。
+6. **for-let 逐迭代**：槽位复用与 depth 的交互，需在 Phase 2 明确并测试。
+
+## 不在本 ADR 范围
+
+- 分代 GC（ADR 另立）。
+- 内联缓存 / 类型反馈。
+- 指令融合与分派方式（Phase 4 再评估）。
+- 模块绑定存储（保持共享 Value* 槽位）。
+
+## 开放问题
+
+1. 槽位下标由 ScopePass 标注到声明节点，还是由 Compiler 二次推导？
+   倾向前者，避免编译器重复语义。
+2. for-let 统一「逐迭代创建」还是「复用 + 重置槽位」？需结合捕获判定。
+3. Cell 的 GC 表达：独立的 Data 类型，还是继续用共享 `Value*`（现活绑定模型）？
+4. 是否在 Phase 1 就引入 `enter_scope`，还是先复用现有 `pushScope` 加操作数？

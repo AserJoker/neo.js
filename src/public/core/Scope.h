@@ -110,9 +110,12 @@ private:
     // 在本作用域创建的函数对象（非拥有，已在 values_ 中保活）。直接 eval
     // 引入 var 时据此回溯链接闭包环境，使其看到后加入的绑定。
     std::vector<Value*> closures_;
-    std::unordered_map<std::string, Binding, TransparentStringHash,
+    // 绑定主存储：槽位数组。静态可解析的绑定由编译期下标直接访问，
+    // namedValues_ 仅承担名字→下标的映射（动态回退路径）。
+    std::vector<Binding> slots_;
+    std::unordered_map<std::string, uint32_t, TransparentStringHash,
                        TransparentStringEqual>
-        namedValues_;  // 命名绑定（借用 Value）
+        namedValues_;  // 名字→slots_ 下标（借用 Value）
     // 导入绑定：本地名字别名到导出方的同一个 Value* 槽位（只读）。
     // 槽位由导出方模块作用域持有；本作用域登记到 values_ 保活。
     std::unordered_map<std::string, Value*, TransparentStringHash,
@@ -344,8 +347,15 @@ public:
     void bind(std::string_view name, Value* v, bool mutableBinding = true) {
         assert(v == nullptr || !v->immediate());
         importBindings_.erase(std::string(name));
-        namedValues_[std::string(name)] =
-            Binding{v, mutableBinding, true, false};
+        Binding binding{v, mutableBinding, true, false};
+        auto it = namedValues_.find(name);
+        if (it != namedValues_.end()) {
+            slots_[it->second] = binding;
+        } else {
+            namedValues_[std::string(name)] =
+                static_cast<uint32_t>(slots_.size());
+            slots_.push_back(binding);
+        }
     }
 
     // 定义变量（ADR-030 阶段 5）：仅在当前 scope 绑定 name→v + add 跟踪。
@@ -359,19 +369,21 @@ public:
         if (bindingKind(name) != BindingKind::None) return false;
         add(v);
         namedValues_[std::string(name)] =
-            Binding{v, mutableBinding, initialized, varBinding, sharedTdz};
+            static_cast<uint32_t>(slots_.size());
+        slots_.push_back(
+            Binding{v, mutableBinding, initialized, varBinding, sharedTdz});
         return true;
     }
 
     // 本作用域的直接绑定条目（不解析 parent，不触发 TDZ）。
     Binding* lookupBinding(std::string_view name) {
         auto it = namedValues_.find(name);
-        return it == namedValues_.end() ? nullptr : &it->second;
+        return it == namedValues_.end() ? nullptr : &slots_[it->second];
     }
 
     const Binding* lookupBinding(std::string_view name) const {
         auto it = namedValues_.find(name);
-        return it == namedValues_.end() ? nullptr : &it->second;
+        return it == namedValues_.end() ? nullptr : &slots_[it->second];
     }
 
     // 沿 parent 链查找直接绑定条目；with/间接绑定不返回。
@@ -393,7 +405,9 @@ public:
     // 不存在时返回 false，调用方继续沿链查找。
     bool deleteBinding(std::string_view name) {
         auto it = namedValues_.find(name);
-        if (it == namedValues_.end() || !it->second.deletable) return false;
+        if (it == namedValues_.end() || !slots_[it->second].deletable) {
+            return false;
+        }
         namedValues_.erase(it);
         return true;
     }
@@ -538,6 +552,12 @@ public:
     size_t valueCount() const { return values_.size(); }
     size_t namedCount() const { return namedValues_.size(); }
     size_t flagCount() const { return flags_.size(); }
+
+    // —— 槽位访问（编译期下标，跳过名字映射）——
+    size_t slotCount() const { return slots_.size(); }
+    Binding& slotAt(uint32_t index) { return slots_[index]; }
+    const Binding& slotAt(uint32_t index) const { return slots_[index]; }
+    void reserveSlots(size_t count) { slots_.reserve(count); }
 
     // 遍历跟踪的 Value（调试/测试用）
     template <typename Fn>

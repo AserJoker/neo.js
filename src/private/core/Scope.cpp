@@ -51,7 +51,7 @@ void Scope::destroySelf() {
 
 Value* Scope::lookup(std::string_view name) const {
     auto it = namedValues_.find(name);
-    if (it != namedValues_.end()) return it->second.value;
+    if (it != namedValues_.end()) return slots_[it->second].value;
 
     auto wit = withBindings_.find(name);
     if (wit != withBindings_.end()) {
@@ -394,6 +394,7 @@ Scope::~Scope() {
     //    FunctionData 析构调用，此时 values_ 中的 Value 可能已被先释放。
     values_.clear();
     namedValues_.clear();
+    slots_.clear();
     importBindings_.clear();
     withBindings_.clear();
 }
