@@ -31,6 +31,7 @@
 namespace neo::sema {
 struct IdentifierBinding;
 struct FunctionLayout;
+struct BlockLayout;
 }  // namespace neo::sema
 
 namespace neo::compiler {
@@ -217,6 +218,17 @@ private:
     // 栈顶值定义绑定：命中函数体布局走 define_slot，否则按名字 define。
     void emitDefineFromStack(const std::string& name, bool mutableBinding,
                              bool initialized, bool varBinding);
+    // —— 块级词法作用域槽位（ADR-070 Phase 2）——
+    // 按标识符标注的作用域种类选择函数级或块级槽位指令。
+    void emitSlotLoad(const sema::IdentifierBinding& binding,
+                      const std::string& name);
+    void emitSlotStore(const sema::IdentifierBinding& binding,
+                       const std::string& name);
+    void emitSlotUpdate(const sema::IdentifierBinding& binding,
+                        const std::string& name, bool increment, bool postfix);
+    // 栈顶值定义到当前块布局槽位；无块布局或名字不在布局中返回 false。
+    bool emitBlockDefineFromStack(const std::string& name, bool mutableBinding,
+                                  bool initialized, bool varBinding);
     void compileUpdateExpression(const frontend::UpdateExpression& node);
 
     // —— 函数体 ——
@@ -386,6 +398,10 @@ private:
     const sema::FunctionLayout* layout_ = nullptr;
     // 当前函数是否允许槽位指令（布局存在、非直接 eval 程序）。
     bool slotOps_ = false;
+    // 当前正在编译的块级词法作用域布局（ADR-070 Phase 2）；nullptr 表示
+    // 当前不在可槽位化的块作用域内。
+    const sema::BlockLayout* blockLayout_ = nullptr;
+    frontend::NodeId blockScopeId_ = 0;
     // 当前函数形参名：var 声明与形参同名时是 no-op（§10.2.1.2）。
     const std::unordered_set<std::string>* paramNames_ = nullptr;
     // 当前代码是否严格模式（决定 Annex B 块级函数是否额外建 var 绑定）。

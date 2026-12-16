@@ -661,11 +661,27 @@ void Compiler::compileBlockStatement(const frontend::BlockStatement& node) {
     // with 体内例外：解构等编译器临时绑定若定义在 WithScope 上，标识符查找会
     // 先查询 with 对象（可观测的 has trap），必须保留一层块作用域遮蔽。
     const bool needsScope = withDepth_ > 0 || blockNeedsOwnScope(node.body);
-    if (needsScope) code_->pushScope();
+    // 块级槽位（ADR-070 Phase 2）：仅当该块有静态布局时启用，运行期以同一
+    // NodeId 标记作用域，槽位指令据此定位。
+    const sema::BlockLayout* blockLayout = nullptr;
+    if (needsScope && slotOps_ && withDepth_ == 0) {
+        blockLayout = sema_.annotations.get<sema::BlockLayout>(node.id());
+    }
+    if (blockLayout != nullptr) {
+        code_->pushLexScope(node.id(), blockLayout->slotCount);
+    } else if (needsScope) {
+        code_->pushScope();
+    }
+    const sema::BlockLayout* savedBlockLayout = blockLayout_;
+    const frontend::NodeId savedBlockScopeId = blockScopeId_;
+    blockLayout_ = blockLayout;
+    blockScopeId_ = blockLayout != nullptr ? node.id() : 0;
     hoistScope(node.body, false, true);
     for (const frontend::NodePtr& statement : node.body) {
         if (statement) compileStatement(*statement);
     }
+    blockLayout_ = savedBlockLayout;
+    blockScopeId_ = savedBlockScopeId;
     if (needsScope) code_->popScope();
 }
 
@@ -2122,7 +2138,7 @@ void Compiler::compileExportAllDeclaration(
 
 void Compiler::compileIdentifier(const frontend::Identifier& node) {
     if (const sema::IdentifierBinding* binding = slotBindingRef(node)) {
-        code_->loadSlot(binding->slotScope, binding->slot, node.name);
+        emitSlotLoad(*binding, node.name);
         return;
     }
     if (isGlobalFastBinding(node)) {
@@ -3418,7 +3434,7 @@ void Compiler::compileAssignmentExpression(
                 compileNamedExpression(*node.right, name);
             }
             code_->dup();
-            code_->storeSlot(slotBinding->slotScope, slotBinding->slot, name);
+            emitSlotStore(*slotBinding, name);
             return;
         }
         // 声明式绑定：引用在 RHS 前捕获（§13.15.2），避免直接 eval 注入
@@ -3451,7 +3467,7 @@ void Compiler::compileAssignmentExpression(
         const sema::IdentifierBinding* slotBinding =
             slotBindingRef(*node.left);
         if (slotBinding != nullptr) {
-            code_->loadSlot(slotBinding->slotScope, slotBinding->slot, name);
+            emitSlotLoad(*slotBinding, name);
         } else if (globalFast) {
             code_->loadGlobal(name);
         } else {
@@ -3463,7 +3479,7 @@ void Compiler::compileAssignmentExpression(
         compileNamedExpression(*node.right, name);
         if (slotBinding != nullptr) {
             code_->dup();
-            code_->storeSlot(slotBinding->slotScope, slotBinding->slot, name);
+            emitSlotStore(*slotBinding, name);
         } else if (globalFast) {
             // storeGlobal 已把赋值结果压回栈。
             code_->storeGlobal(name);
@@ -3497,11 +3513,11 @@ void Compiler::compileAssignmentExpression(
     // 函数级槽位：直接读写同一槽位（无 eval/with 时引用不会改变）。
     if (const sema::IdentifierBinding* slotBinding =
             slotBindingRef(*node.left)) {
-        code_->loadSlot(slotBinding->slotScope, slotBinding->slot, name);
+        emitSlotLoad(*slotBinding, name);
         compileExpression(*node.right);
         if (!emitCompoundBinary(node.op, node)) return;
         code_->dup();
-        code_->storeSlot(slotBinding->slotScope, slotBinding->slot, name);
+        emitSlotStore(*slotBinding, name);
         return;
     }
     // 复合赋值：引用捕获 → 读旧值 → 右值 → 运算 → 写回同一引用。
@@ -3578,6 +3594,46 @@ void Compiler::emitDefineFromStack(const std::string& name,
         return;
     }
     code_->define(name, mutableBinding, initialized, varBinding);
+}
+
+void Compiler::emitSlotLoad(const sema::IdentifierBinding& binding,
+                            const std::string& name) {
+    if (binding.slotScope == 3) {
+        code_->loadLexSlot(binding.slotScopeId, binding.slot, name);
+        return;
+    }
+    code_->loadSlot(binding.slotScope, binding.slot, name);
+}
+
+void Compiler::emitSlotStore(const sema::IdentifierBinding& binding,
+                             const std::string& name) {
+    if (binding.slotScope == 3) {
+        code_->storeLexSlot(binding.slotScopeId, binding.slot, name);
+        return;
+    }
+    code_->storeSlot(binding.slotScope, binding.slot, name);
+}
+
+void Compiler::emitSlotUpdate(const sema::IdentifierBinding& binding,
+                              const std::string& name, bool increment,
+                              bool postfix) {
+    if (binding.slotScope == 3) {
+        code_->updateLexSlot(binding.slotScopeId, binding.slot, name, increment,
+                             postfix);
+        return;
+    }
+    code_->updateSlot(binding.slotScope, binding.slot, name, increment, postfix);
+}
+
+bool Compiler::emitBlockDefineFromStack(const std::string& name,
+                                        bool mutableBinding, bool initialized,
+                                        bool varBinding) {
+    if (blockLayout_ == nullptr) return false;
+    const auto it = blockLayout_->slots.find(name);
+    if (it == blockLayout_->slots.end()) return false;
+    code_->defineLexSlot(blockScopeId_, it->second, name, mutableBinding,
+                         initialized, varBinding);
+    return true;
 }
 
 bool Compiler::emitCompoundBinary(frontend::AssignmentOperator op,
@@ -3756,8 +3812,7 @@ void Compiler::compileUpdateExpression(
     const bool increment = node.op == frontend::UpdateOperator::Increment;
     if (const sema::IdentifierBinding* slotBinding =
             slotBindingRef(*node.argument)) {
-        code_->updateSlot(slotBinding->slotScope, slotBinding->slot, name,
-                          increment, !node.prefix);
+        emitSlotUpdate(*slotBinding, name, increment, !node.prefix);
     } else if (isGlobalFastBinding(*node.argument)) {
         code_->updateGlobal(name, increment, !node.prefix);
     } else {
@@ -5347,6 +5402,11 @@ void Compiler::compileFunctionBody(const frontend::NodeList& params,
     ++functionDepth_;
     const sema::FunctionLayout* savedLayout = layout_;
     const bool savedSlotOps = slotOps_;
+    // 函数体有自己的帧布局，不属于外层块作用域。
+    const sema::BlockLayout* savedBlockLayout = blockLayout_;
+    const frontend::NodeId savedBlockScopeId = blockScopeId_;
+    blockLayout_ = nullptr;
+    blockScopeId_ = 0;
     layout_ = sema_.annotations.get<sema::FunctionLayout>(functionId);
     // 直接 eval 可向函数作用域动态插入同名绑定，静态槽位不再可靠：整函数
     // 回退到按名字路径。eval 代码本身继承调用方环境，同样不槽位化。
@@ -5462,6 +5522,8 @@ void Compiler::compileFunctionBody(const frontend::NodeList& params,
         globalCode_ = savedGlobalCode;
         layout_ = savedLayout;
         slotOps_ = savedSlotOps;
+        blockLayout_ = savedBlockLayout;
+        blockScopeId_ = savedBlockScopeId;
         --functionDepth_;
         return;
     }
@@ -5493,6 +5555,8 @@ void Compiler::compileFunctionBody(const frontend::NodeList& params,
     globalCode_ = savedGlobalCode;
     layout_ = savedLayout;
     slotOps_ = savedSlotOps;
+    blockLayout_ = savedBlockLayout;
+    blockScopeId_ = savedBlockScopeId;
     --functionDepth_;
 }
 
@@ -5575,7 +5639,7 @@ void Compiler::hoistSlots(const frontend::NodeList& body, bool varScope,
             code_->pushUndefined();
             if (functionBody) {
                 emitDefineFromStack(name, true, true, true);
-            } else {
+            } else if (!emitBlockDefineFromStack(name, true, true, true)) {
                 code_->define(name, true, true, true);
             }
         }
@@ -5631,7 +5695,7 @@ void Compiler::hoistLexicalSlots(const frontend::NodeList& body,
                     code_->defineGlobalLexical(name, true, false);
                 } else if (functionBody) {
                     emitDefineFromStack(name, true, false, false);
-                } else {
+                } else if (!emitBlockDefineFromStack(name, true, false, false)) {
                     code_->define(name, true, false);
                 }
             }
@@ -5663,7 +5727,8 @@ void Compiler::hoistLexicalSlots(const frontend::NodeList& body,
                     code_->defineGlobalLexical(name, mutableBinding, false);
                 } else if (functionBody) {
                     emitDefineFromStack(name, mutableBinding, false, false);
-                } else {
+                } else if (!emitBlockDefineFromStack(name, mutableBinding, false,
+                                                     false)) {
                     code_->define(name, mutableBinding, false);
                 }
             }

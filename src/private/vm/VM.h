@@ -32,6 +32,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <unordered_map>
 #include <vector>
 
 namespace neo::core {
@@ -241,6 +242,17 @@ private:
     neo::core::Value* opLoadSlot();
     neo::core::Value* opStoreSlot();
     neo::core::Value* opUpdateSlot();
+    // —— 块级词法作用域槽位（ADR-070 Phase 2）——
+    neo::core::Value* opPushLexScope();
+    neo::core::Value* opDefineLexSlot();
+    neo::core::Value* opLoadLexSlot();
+    neo::core::Value* opStoreLexSlot();
+    neo::core::Value* opUpdateLexSlot();
+    neo::core::Value* updateLexSlot(uint32_t scopeId, uint32_t slot,
+                                    const std::string& name, bool increment,
+                                    bool postfix);
+    // 恢复执行时按当前作用域链重建 id→块作用域映射。
+    void rebuildLexScopes();
     // scopeKind → 执行作用域（1=参数作用域，2=函数体作用域）；无效返回 nullptr。
     neo::core::Scope* slotScope(uint32_t scopeKind) const;
     neo::core::Value* updateSlot(uint32_t scopeKind, uint32_t slot,
@@ -442,6 +454,12 @@ private:
     // 预留区间在 slots_ 中的起始下标。
     neo::core::Scope* slotScopes_[2] = {nullptr, nullptr};
     uint32_t slotBases_[2] = {0, 0};
+    // 块级词法作用域：AST NodeId → (运行期 Scope, 槽位区间基线)。
+    struct LexScope {
+        neo::core::Scope* scope = nullptr;
+        uint32_t base = 0;
+    };
+    std::unordered_map<uint32_t, LexScope> lexScopes_;
 };
 
 }  // namespace neo::vm

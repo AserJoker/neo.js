@@ -88,6 +88,9 @@ struct ShadowScope {
     bool simpleCatchParameter = true;
     // 本作用域已分配的槽位数（ADR-070）。
     uint32_t slotCount = 0;
+    // 该作用域对应的 AST 节点（Compiler 用同一 NodeId 标记运行期块作用域，
+    // ADR-070 Phase 2）。0 表示不参与块级槽位寻址。
+    frontend::NodeId owner = 0;
 
     ShadowBinding* findLocal(std::string_view name) {
         const auto it = bindings.find(std::string(name));

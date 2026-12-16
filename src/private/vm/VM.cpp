@@ -179,6 +179,11 @@ const char* opCodeName(OpCode op) {
         case OpCode::LoadSlot: return "load_slot";
         case OpCode::StoreSlot: return "store_slot";
         case OpCode::UpdateSlot: return "update_slot";
+        case OpCode::PushLexScope: return "push_lex_scope";
+        case OpCode::DefineLexSlot: return "define_lex_slot";
+        case OpCode::LoadLexSlot: return "load_lex_slot";
+        case OpCode::StoreLexSlot: return "store_lex_slot";
+        case OpCode::UpdateLexSlot: return "update_lex_slot";
         case OpCode::StoreWithRefKeep: return "store_with_ref_keep";
         case OpCode::GetProp:       return "get_prop";
         case OpCode::SetProp:       return "set_prop";
@@ -588,6 +593,11 @@ const VM::Handler* VM::handlers() {
         &VM::opLoadSlot,
         &VM::opStoreSlot,
         &VM::opUpdateSlot,
+        &VM::opPushLexScope,
+        &VM::opDefineLexSlot,
+        &VM::opLoadLexSlot,
+        &VM::opStoreLexSlot,
+        &VM::opUpdateLexSlot,
     };
     return table;
 }
@@ -843,6 +853,8 @@ void VM::restore(const VmState& state) {
     if (state.currentScope != nullptr) {
         ctx_->setCurrentScope(state.currentScope);
     }
+    // 块级词法作用域映射不是快照的一部分：按恢复后的作用域链重建。
+    rebuildLexScopes();
 }
 
 Value* VM::resume(const VmState& state, Value* sent) {
@@ -1792,7 +1804,8 @@ Value* VM::opReserveSlots() {
     if (scope == nullptr) return badBytecode("reserve_slots: no scope");
     slotScopes_[scopeKind - 1] = scope;
     slotBases_[scopeKind - 1] = static_cast<uint32_t>(scope->slotCount());
-    scope->reserveSlots(count);
+    // 预留区间直接占位，后续按名字 define/bind 追加到区间之后。
+    scope->advanceSlotCount(count);
     return nullptr;
 }
 
@@ -1888,6 +1901,196 @@ Value* VM::updateSlot(uint32_t scopeKind, uint32_t slot,
     Scope* scope = slotScope(scopeKind);
     const uint32_t absolute =
         static_cast<uint32_t>(slotBases_[scopeKind - 1]) + slot;
+    Value* binding = nullptr;
+    if (scope != nullptr) {
+        binding = ctx_->loadLocalSlot(scope, absolute, name);
+        if (binding != nullptr && detail::isErrorValue(binding)) return fail(binding);
+    }
+    const bool useSlot = binding != nullptr;
+    if (!useSlot) {
+        binding = ctx_->load(name);
+        if (detail::isErrorValue(binding)) return fail(binding);
+    }
+    TempValueRef bindingPin(immediate_, binding);
+    auto storeUpdated = [&](Value* updated) -> Value* {
+        Value* stored = nullptr;
+        if (useSlot) {
+            stored = ctx_->storeLocalSlot(scope, absolute, name, updated);
+        }
+        if (stored == nullptr) stored = ctx_->store(name, updated);
+        return stored;
+    };
+    if (binding->type()->kind() == TypeKind::Number) {
+        const double n = detail::numberValue(binding);
+        Value* updated =
+            immediate_->createImmediateNumber(increment ? n + 1.0 : n - 1.0);
+        if (detail::isErrorValue(updated)) return fail(updated);
+        TempValueRef updatedPin(immediate_, updated);
+        Value* stored = storeUpdated(updated);
+        if (detail::isErrorValue(stored)) return fail(stored);
+        push(postfix ? immediate_->createImmediateNumber(n) : updated);
+        return nullptr;
+    }
+    Value* old = immediate_->cloneValueImmediate(binding);
+    if (old == ctx_->oomValue()) return fail(old);
+    TempValueRef oldPin(immediate_, old);
+    Value* numeric = detail::toNumericValue(ctx_, old);
+    if (detail::isErrorValue(numeric)) return fail(numeric);
+    TempValueRef numericPin(immediate_, numeric);
+    Value* one = numeric->type()->kind() == TypeKind::BigInt
+                     ? immediate_->createImmediateBigInt(neo::bigint::BigInt(1))
+                     : immediate_->createImmediateNumber(1.0);
+    if (detail::isErrorValue(one)) return fail(one);
+    TempValueRef onePin(immediate_, one);
+    Value* updated = ctx_->binaryOp(
+        increment ? BinaryOperator::Add : BinaryOperator::Sub, numeric, one);
+    if (detail::isErrorValue(updated)) return fail(updated);
+    if (detail::isInterruptValue(updated)) return updated;
+    TempValueRef updatedPin(immediate_, updated);
+    Value* stored = storeUpdated(updated);
+    if (detail::isErrorValue(stored)) return fail(stored);
+    push(postfix ? numeric : updated);
+    return nullptr;
+}
+
+void VM::rebuildLexScopes() {
+    lexScopes_.clear();
+    for (Scope* s = ctx_->current(); s != nullptr; s = s->parent()) {
+        if (s->lexicalId() != 0) {
+            lexScopes_[s->lexicalId()] = LexScope{s, s->lexicalBase()};
+        }
+        if (s == entryScope_) break;
+    }
+}
+
+Value* VM::opPushLexScope() {
+    const std::vector<uint8_t>& bytes = code_->bytecode;
+    if (bytes.size() - pc_ < 8) {
+        return badBytecode("push_lex_scope: truncated operands");
+    }
+    uint32_t scopeId = readU32(bytes.data() + pc_);
+    uint32_t count = readU32(bytes.data() + pc_ + 4);
+    pc_ += 8;
+    Scope* scope = ctx_->pushNewScope(ctx_->current());
+    if (scope == nullptr) return ctx_->oomValue();
+    const uint32_t base = static_cast<uint32_t>(scope->slotCount());
+    scope->markLexicalScope(scopeId, base);
+    scope->advanceSlotCount(count);
+    lexScopes_[scopeId] = LexScope{scope, base};
+    return nullptr;
+}
+
+Value* VM::opDefineLexSlot() {
+    const std::vector<uint8_t>& bytes = code_->bytecode;
+    if (bytes.size() - pc_ < 16) {
+        return badBytecode("define_lex_slot: truncated operands");
+    }
+    uint32_t scopeId = readU32(bytes.data() + pc_);
+    uint32_t slot = readU32(bytes.data() + pc_ + 4);
+    uint32_t nameIndex = readU32(bytes.data() + pc_ + 8);
+    uint32_t flags = readU32(bytes.data() + pc_ + 12);
+    pc_ += 16;
+    const std::string* name = stringOperand(nameIndex);
+    if (name == nullptr) {
+        return badBytecode("define_lex_slot: name index out of range");
+    }
+    if (stack_.empty()) {
+        return badBytecode("define_lex_slot: operand stack underflow");
+    }
+    Value* value = pop();
+    const auto it = lexScopes_.find(scopeId);
+    Value* result = nullptr;
+    if (it != lexScopes_.end()) {
+        result = ctx_->defineLocalSlot(
+            it->second.scope, it->second.base + slot, *name, value,
+            (flags & kDefineMutable) != 0, (flags & kDefineInitialized) != 0,
+            (flags & kDefineVar) != 0);
+    }
+    if (it == lexScopes_.end()) result = ctx_->define(*name, value);
+    if (detail::isErrorValue(result)) return fail(result);
+    return nullptr;
+}
+
+Value* VM::opLoadLexSlot() {
+    const std::vector<uint8_t>& bytes = code_->bytecode;
+    if (bytes.size() - pc_ < 12) {
+        return badBytecode("load_lex_slot: truncated operands");
+    }
+    uint32_t scopeId = readU32(bytes.data() + pc_);
+    uint32_t slot = readU32(bytes.data() + pc_ + 4);
+    uint32_t nameIndex = readU32(bytes.data() + pc_ + 8);
+    pc_ += 12;
+    const std::string* name = stringOperand(nameIndex);
+    if (name == nullptr) {
+        return badBytecode("load_lex_slot: name index out of range");
+    }
+    Value* result = nullptr;
+    const auto it = lexScopes_.find(scopeId);
+    if (it != lexScopes_.end()) {
+        result = ctx_->loadLocalSlot(it->second.scope, it->second.base + slot,
+                                     *name);
+    }
+    if (result == nullptr) result = ctx_->load(*name);
+    if (detail::isErrorValue(result)) return fail(result);
+    Value* snapshot = immediate_->cloneValueImmediate(result);
+    if (snapshot == ctx_->oomValue()) return fail(snapshot);
+    push(snapshot);
+    return nullptr;
+}
+
+Value* VM::opStoreLexSlot() {
+    const std::vector<uint8_t>& bytes = code_->bytecode;
+    if (bytes.size() - pc_ < 12) {
+        return badBytecode("store_lex_slot: truncated operands");
+    }
+    uint32_t scopeId = readU32(bytes.data() + pc_);
+    uint32_t slot = readU32(bytes.data() + pc_ + 4);
+    uint32_t nameIndex = readU32(bytes.data() + pc_ + 8);
+    pc_ += 12;
+    const std::string* name = stringOperand(nameIndex);
+    if (name == nullptr) {
+        return badBytecode("store_lex_slot: name index out of range");
+    }
+    if (stack_.empty()) {
+        return badBytecode("store_lex_slot: operand stack underflow");
+    }
+    Value* value = pop();
+    Value* result = nullptr;
+    const auto it = lexScopes_.find(scopeId);
+    if (it != lexScopes_.end()) {
+        result = ctx_->storeLocalSlot(it->second.scope, it->second.base + slot,
+                                      *name, value);
+    }
+    if (result == nullptr) result = ctx_->store(*name, value);
+    if (detail::isErrorValue(result)) return fail(result);
+    return nullptr;
+}
+
+Value* VM::opUpdateLexSlot() {
+    const std::vector<uint8_t>& bytes = code_->bytecode;
+    if (bytes.size() - pc_ < 16) {
+        return badBytecode("update_lex_slot: truncated operands");
+    }
+    uint32_t scopeId = readU32(bytes.data() + pc_);
+    uint32_t slot = readU32(bytes.data() + pc_ + 4);
+    uint32_t nameIndex = readU32(bytes.data() + pc_ + 8);
+    uint32_t flags = readU32(bytes.data() + pc_ + 12);
+    pc_ += 16;
+    const std::string* name = stringOperand(nameIndex);
+    if (name == nullptr) {
+        return badBytecode("update_lex_slot: name index out of range");
+    }
+    return updateLexSlot(scopeId, slot, *name, (flags & 1u) != 0,
+                         (flags & 2u) != 0);
+}
+
+Value* VM::updateLexSlot(uint32_t scopeId, uint32_t slot,
+                         const std::string& name, bool increment,
+                         bool postfix) {
+    const auto it = lexScopes_.find(scopeId);
+    Scope* scope = it != lexScopes_.end() ? it->second.scope : nullptr;
+    const uint32_t absolute =
+        it != lexScopes_.end() ? it->second.base + slot : 0;
     Value* binding = nullptr;
     if (scope != nullptr) {
         binding = ctx_->loadLocalSlot(scope, absolute, name);
@@ -3123,6 +3326,10 @@ Value* VM::opMarkParamInit() {
 }
 
 Value* VM::opPopScope() {
+    // 块级词法作用域出栈：同步摘除 NodeId → Scope 映射，避免悬挂指针。
+    if (Scope* scope = ctx_->current()) {
+        if (scope->lexicalId() != 0) lexScopes_.erase(scope->lexicalId());
+    }
     ctx_->popScope();
     return nullptr;
 }

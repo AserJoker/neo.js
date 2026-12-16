@@ -242,6 +242,20 @@ public:
             layout.argumentsSlotCount = entry.second.arguments->slotCount;
             layout.bodySlotCount = entry.second.body->slotCount;
         }
+        // 块级布局：Block 作用域（含 switch CaseBlock）的槽位表。
+        for (const auto& entry : graph_.scopes) {
+            ShadowScope* scope = entry.second;
+            if (scope == nullptr || scope->kind != ShadowScopeKind::Block ||
+                scope->owner == 0) {
+                continue;
+            }
+            auto& layout = annotations_.emplace<BlockLayout>(scope->owner);
+            layout.id = scope->owner;
+            for (const auto& binding : scope->bindings) {
+                layout.slots[binding.first] = binding.second.slot;
+            }
+            layout.slotCount = scope->slotCount;
+        }
         for (auto& entry : captures_) {
             if (entry.first == programId_) continue;
             std::vector<std::string> names(entry.second.begin(),
@@ -469,6 +483,12 @@ private:
             } else if (found->kind == ShadowScopeKind::FunctionBody) {
                 annotation.slotScope = 2;
                 annotation.slot = binding.slot;
+            } else if (found->kind == ShadowScopeKind::Block &&
+                       found->owner != 0) {
+                // 块级词法作用域（ADR-070 Phase 2）：以作用域 NodeId 定位。
+                annotation.slotScope = 3;
+                annotation.slot = binding.slot;
+                annotation.slotScopeId = found->owner;
             }
         }
 

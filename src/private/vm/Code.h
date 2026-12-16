@@ -401,6 +401,53 @@ struct Code {
         return pc;
     }
 
+    // —— 块级词法作用域槽位（ADR-070 Phase 2）——
+    uint32_t pushLexScope(uint32_t scopeId, uint32_t slotCount) {
+        uint32_t pc = emitOp(OpCode::PushLexScope);
+        emitU32(scopeId);
+        emitU32(slotCount);
+        return pc;
+    }
+    uint32_t defineLexSlot(uint32_t scopeId, uint32_t slot,
+                           std::string_view name, bool mutableBinding = true,
+                           bool initialized = true, bool varBinding = false) {
+        uint32_t pc = emitOp(OpCode::DefineLexSlot);
+        emitU32(scopeId);
+        emitU32(slot);
+        emitU32(addString(std::string(name)));
+        uint32_t flags = (mutableBinding ? kDefineMutable : 0u) |
+                         (initialized ? kDefineInitialized : 0u) |
+                         (varBinding ? kDefineVar : 0u);
+        emitU32(flags);
+        return pc;
+    }
+    uint32_t loadLexSlot(uint32_t scopeId, uint32_t slot,
+                         std::string_view name) {
+        uint32_t pc = emitOp(OpCode::LoadLexSlot);
+        emitU32(scopeId);
+        emitU32(slot);
+        emitU32(addString(std::string(name)));
+        return pc;
+    }
+    uint32_t storeLexSlot(uint32_t scopeId, uint32_t slot,
+                          std::string_view name) {
+        uint32_t pc = emitOp(OpCode::StoreLexSlot);
+        emitU32(scopeId);
+        emitU32(slot);
+        emitU32(addString(std::string(name)));
+        return pc;
+    }
+    uint32_t updateLexSlot(uint32_t scopeId, uint32_t slot,
+                           std::string_view name, bool increment,
+                           bool postfix) {
+        uint32_t pc = emitOp(OpCode::UpdateLexSlot);
+        emitU32(scopeId);
+        emitU32(slot);
+        emitU32(addString(std::string(name)));
+        emitU32((increment ? 1u : 0u) | (postfix ? 2u : 0u));
+        return pc;
+    }
+
     uint32_t getProp() { return emitOp(OpCode::GetProp); }
     uint32_t setProp() { return emitOp(OpCode::SetProp); }
     uint32_t deleteProp() { return emitOp(OpCode::DeleteProp); }

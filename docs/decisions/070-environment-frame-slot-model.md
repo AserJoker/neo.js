@@ -157,6 +157,31 @@ class Scope {
   `arguments`、具名函数表达式内部名仍走名字路径。
 - 静态块不参与函数级布局（只有单一作用域，arguments 为空）。
 
+### Phase 2 实施记录（已完成）
+
+原计划用 `depth+index` 寻址块级作用域，但运行期作用域按需创建（块无声明、
+with 例外等会跳过），静态 depth 与运行期链容易错位。实施改为 **AST NodeId
+定位运行期作用域**：Sema 给块作用域记录 `owner`（AST 节点 id），Compiler
+在块入口用同一 id 标记运行期作用域，槽位指令携带该 id。
+
+- Sema：`ShadowScope.owner`；ResolvePass 为 `Block` 作用域、同函数内未跨越
+  with 的引用写 `slotScope=3 + slot + slotScopeId`，并生成以 NodeId 为键的
+  `BlockLayout`（名字→槽位下标 + slotCount）。
+- Scope：`lexicalId_/lexicalBase_` 与 `markLexicalScope`、`advanceSlotCount`、
+  `defineAtSlot/hasSlot` 复用 Phase 1 的槽位存储。
+- Code/VM：新增 `push_lex_scope` / `define_lex_slot` / `load_lex_slot` /
+  `store_lex_slot` / `update_lex_slot`。VM 维护 `lexScopes_`（NodeId →
+  {Scope*, 基线}）：入块登记、出块（pop_scope）摘除；挂起恢复后按当前作用域
+  链 `rebuildLexScopes()` 重建，不作为 VmState 的一部分持久化。
+- Compiler：块语句（`BlockStatement`）在有 `BlockLayout` 时发 `push_lex_scope`
+  并用布局定义/读写槽位；函数体编译期间清空块布局，避免嵌套块误用。
+- 回退边界：无 `BlockLayout` 的块仍用 `pushScope` + 名字路径；switch/for/catch
+  暂未接线（其引用标注存在但运行期无映射，自动回退名字查找），留待后续。
+- 验收：ctest 3010/3010；定向 test262（block-scope 145、switch 111、try 201、
+  const 136、let 145、for 385、for-of 751、for-in 119、variable 178、with 181、
+  function/assignment/arrow 等）全绿；class 套件 1 项失败为既有问题（旧
+  Release 构建同样失败）。
+
 ## 度量与验收
 
 - 基准：新增「函数局部密集」「闭包捕获」「属性/数组读写」三个基准，

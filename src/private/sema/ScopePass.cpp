@@ -218,8 +218,10 @@ private:
         return stack_.back();
     }
 
-    ShadowScope* createScope(ShadowScopeKind kind, ShadowScope* parent) {
+    ShadowScope* createScope(ShadowScopeKind kind, ShadowScope* parent,
+                             NodeId owner = 0) {
         auto owned = std::make_unique<ShadowScope>(kind, parent);
+        owned->owner = owner;
         ShadowScope* raw = owned.get();
         if (parent) {
             parent->children.push_back(std::move(owned));
@@ -420,20 +422,23 @@ private:
             mapScope(node.id(), current());
             return;
         }
-        ShadowScope* scope = createScope(ShadowScopeKind::Block, current());
+        ShadowScope* scope =
+            createScope(ShadowScopeKind::Block, current(), node.id());
         pushScope(node.id(), scope);
         mapScope(node.id(), scope);
     }
 
     void enterFor(Node& node) {
-        ShadowScope* scope = createScope(ShadowScopeKind::For, current());
+        ShadowScope* scope =
+            createScope(ShadowScopeKind::For, current(), node.id());
         pushScope(node.id(), scope);
         mapScope(node.id(), scope);
     }
 
     void enterCatch(Node& node) {
         auto& clause = static_cast<CatchClause&>(node);
-        ShadowScope* scope = createScope(ShadowScopeKind::Catch, current());
+        ShadowScope* scope =
+            createScope(ShadowScopeKind::Catch, current(), node.id());
         pushScope(node.id(), scope);
         mapScope(node.id(), scope);
 
@@ -453,7 +458,8 @@ private:
 
     void enterSwitch(Node& node) {
         auto& statement = static_cast<SwitchStatement&>(node);
-        ShadowScope* scope = createScope(ShadowScopeKind::Block, current());
+        ShadowScope* scope =
+            createScope(ShadowScopeKind::Block, current(), statement.id());
         mapScope(statement.id(), scope);
         switchContexts_.push_back(SwitchContext{statement.id(), scope, false});
     }
@@ -527,7 +533,7 @@ private:
         // static block 恒为严格模式，且自身是 var 作用域。
         pushStrictness(true);
         ShadowScope* scope =
-            createScope(ShadowScopeKind::StaticBlock, current());
+            createScope(ShadowScopeKind::StaticBlock, current(), node.id());
         pushScope(node.id(), scope);
         mapScope(node.id(), scope);
         // static block 体按规范是独立函数对象，构成捕获边界。

@@ -135,6 +135,11 @@ private:
     //   运行时环境链，而非静态 slot。
     // linkedOnly_：parent_ 仅用于查找，不登记进 parent->children_（Environment 模式
     //   闭包作用域的所有权仍归 FunctionData，避免与作用域树双重销毁）。
+    // 词法块作用域标识（ADR-070 Phase 2）：>0 表示本作用域是编译器按
+    // NodeId 标记的块级作用域，槽位指令按该标识定位。
+    uint32_t lexicalId_ = 0;
+    // 该块作用域预留槽位区间的起始下标（push_lex_scope 时记录）。
+    uint32_t lexicalBase_ = 0;
     size_t captureRef_ = 0;
     bool autoDispose_ = false;
     bool dynamic_ = false;
@@ -581,6 +586,19 @@ public:
     Binding& slotAt(uint32_t index) { return slots_[index]; }
     const Binding& slotAt(uint32_t index) const { return slots_[index]; }
     void reserveSlots(size_t count) { slots_.reserve(count); }
+    // 预留槽位区间：把 slots_ 直接扩到 size+count，后续按名字 define/bind
+    // 追加到区间之后，避免与编译期静态下标冲突（值为 nullptr 的洞不参与查找）。
+    void advanceSlotCount(size_t count) {
+        if (count != 0) slots_.resize(slots_.size() + count);
+    }
+
+    // 词法块作用域标识与槽位区间基线（ADR-070 Phase 2）。
+    void markLexicalScope(uint32_t id, uint32_t base) {
+        lexicalId_ = id;
+        lexicalBase_ = base;
+    }
+    uint32_t lexicalId() const { return lexicalId_; }
+    uint32_t lexicalBase() const { return lexicalBase_; }
 
     // 遍历跟踪的 Value（调试/测试用）
     template <typename Fn>

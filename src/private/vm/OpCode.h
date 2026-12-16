@@ -491,11 +491,23 @@ enum class OpCode : uint16_t {
     // u32 scopeKind, u32 slot, u32 nameIndex, u32 flags：[] → [result]。
     // flags: bit0 = 自增（1）/ 自减（0）；bit1 = 后缀（1）/ 前缀（0）。
     UpdateSlot,
+    // —— 块级词法作用域（ADR-070 Phase 2）——
+    // u32 scopeId（AST NodeId）, u32 slotCount：新建子作用域并标记 id，
+    // 预留槽位区间（基线记在 Scope 上），供 *_lex_slot 按 id 定位。
+    PushLexScope,
+    // u32 scopeId, u32 slot, u32 nameIndex, u32 flags：[value] → []。
+    DefineLexSlot,
+    // u32 scopeId, u32 slot, u32 nameIndex：[] → [value]。
+    LoadLexSlot,
+    // u32 scopeId, u32 slot, u32 nameIndex：[value] → []。
+    StoreLexSlot,
+    // u32 scopeId, u32 slot, u32 nameIndex, u32 flags：[] → [result]。
+    UpdateLexSlot,
 };
 
 // 指令总数（分派表大小）。
 inline constexpr size_t kOpCodeCount =
-    static_cast<size_t>(OpCode::UpdateSlot) + 1;
+    static_cast<size_t>(OpCode::UpdateLexSlot) + 1;
 
 // Define 的 flags 位。未置位即 false：
 //   mutable    —— 绑定可被 store 改写（const 为 false）
