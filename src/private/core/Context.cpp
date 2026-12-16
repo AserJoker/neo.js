@@ -2160,7 +2160,8 @@ Value* Context::createScriptFunction(const vm::Code* code, uint32_t entryPc,
                                      size_t paramCount, bool hasRest,
                                      bool constructible,
                                      bool hasPrototypeProperty,
-                                     std::string_view bindName) {
+                                     std::string_view bindName,
+                                     uint32_t captureSlotCount) {
     FunctionCreateOptions opts;
     opts.constructible = constructible;
     opts.hasPrototypeProperty = hasPrototypeProperty;
@@ -2175,6 +2176,11 @@ Value* Context::createScriptFunction(const vm::Code* code, uint32_t entryPc,
     d->entryPc = entryPc;
     d->paramCount = paramCount;
     d->hasRest = hasRest;
+    // 预留静态捕获槽位（ADR-070 Phase 3）：名字绑定（具名函数表达式）与
+    // 动态回退捕获都按名字追加，必须先占住 [0, captureSlotCount) 区间。
+    if (captureSlotCount != 0 && d->closureScope != nullptr) {
+        d->closureScope->advanceSlotCount(captureSlotCount);
+    }
 
     // length 属性按形参个数重定义（createNativeFunction 用 minArgc=0 建过）。
     Value* length = createNumber(static_cast<double>(paramCount));
@@ -3912,6 +3918,43 @@ Value* Context::setClosure(Value* fn, std::string_view name) {
     // 故标记 sharedTdz，由读取方按槽位当前类型动态判定。
     d->closureScope->define(
         name, v, source->mutableBinding, true, false,
+        v->type()->kind() == TypeKind::Uninitialized);
+    if (Scope::Binding* captured = d->closureScope->lookupBinding(name)) {
+        captured->assignmentSilent = source->assignmentSilent;
+    }
+    return fn;
+}
+
+Value* Context::setClosureAt(Value* fn, std::string_view name,
+                             uint32_t slot) {
+    if (fn->type()->kind() != TypeKind::Function) {
+        std::string msg = std::string(fn->type()->name()) + " is not a function";
+        return detail::typeError(this, msg);
+    }
+    auto* d = static_cast<FunctionData*>(fn->data());
+    if (d->capturesEnvironment) return fn;
+    // with 属性与导入绑定按名字定义（槽位留空，读取侧回退名字查找）。
+    Value* withObject = nullptr;
+    Value* withKey = nullptr;
+    if (current()->withBindingCaptureChain(name, withObject, withKey)) {
+        (void)d->closureScope->defineWith(name, withObject, withKey);
+        return fn;
+    }
+    if (current()->bindingKindChain(name) == Scope::BindingKind::Import) {
+        (void)current()->copyImportBindingTo(d->closureScope, name);
+        return fn;
+    }
+    Value* v = current()->lookupChain(name);
+    if (v == nullptr) {
+        std::string msg = "Closure variable '" + std::string(name) + "' is not defined";
+        return detail::referenceError(this, msg);
+    }
+    if (detail::isErrorValue(v)) return v;
+    const Scope::Binding* source = current()->lookupBindingChain(name);
+    if (source == nullptr) return fn;
+    // 静态捕获槽位：与 setClosure 相同的共享 Value / mutability / sharedTdz。
+    d->closureScope->defineAtSlot(
+        slot, name, v, source->mutableBinding, true, false,
         v->type()->kind() == TypeKind::Uninitialized);
     if (Scope::Binding* captured = d->closureScope->lookupBinding(name)) {
         captured->assignmentSilent = source->assignmentSilent;

@@ -182,6 +182,30 @@ with 例外等会跳过），静态 depth 与运行期链容易错位。实施�
   function/assignment/arrow 等）全绿；class 套件 1 项失败为既有问题（旧
   Release 构建同样失败）。
 
+### Phase 3 实施记录（已完成）
+
+闭包采用**穿透捕获**：内层函数引用的外层绑定，会沿解析路径登记到每个被
+穿越函数的捕获列表。因此对任一函数而言，其 Captured 引用一定落在**自己的**
+`closureScope`，无需跨多层 depth 寻址。
+
+- Sema：`registerCaptures` 为每个 owner 按首次登记顺序分配捕获槽位；
+  `FunctionLayout.captures/captureSlotCount` 记录名字→槽位；Captured 且未跨
+  with、非 Import、owner 是真实函数的引用标注 `slotScope=4`。
+- Context：`setClosureAt` 以共享同一 Value 的方式把绑定落到 closureScope
+  的静态槽位（with/导入/全局回退仍按名字定义）；`createScriptFunction`
+  接收 `captureSlotCount` 并预留 `[0,count)`，避免具名函数表达式等按名字
+  追加的绑定与捕获槽位冲突。
+- Code/VM：新增 `set_closure_at` / `load_closure_slot` / `store_closure_slot` /
+  `update_closure_slot`；`push_function` 增加捕获槽位总数操作数。VM 以入口
+  execScope 的父作为当前 closureScope；槽位缺失（Environment 模式、
+  with/导入回退）按名字查找。
+- Compiler：函数对象创建时按 `FunctionLayout.captures` 选择
+  `set_closure_at`；Captured 标识符读写与 ++/-- 走 closure 槽位指令。
+- 回退边界：字段初始化器/静态块没有独立 FunctionLayout，其捕获仍走名字
+  路径；直接 eval 仍整程序禁用槽位。
+- 验收：ctest 3010/3010；定向 test262（function 264+451、block-scope 145、
+  for 385、with 181、try 201、for-of 751、class 等）与 Phase 2 结果一致。
+
 ## 度量与验收
 
 - 基准：新增「函数局部密集」「闭包捕获」「属性/数组读写」三个基准，

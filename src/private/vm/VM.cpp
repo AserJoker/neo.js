@@ -184,6 +184,10 @@ const char* opCodeName(OpCode op) {
         case OpCode::LoadLexSlot: return "load_lex_slot";
         case OpCode::StoreLexSlot: return "store_lex_slot";
         case OpCode::UpdateLexSlot: return "update_lex_slot";
+        case OpCode::SetClosureAt: return "set_closure_at";
+        case OpCode::LoadClosureSlot: return "load_closure_slot";
+        case OpCode::StoreClosureSlot: return "store_closure_slot";
+        case OpCode::UpdateClosureSlot: return "update_closure_slot";
         case OpCode::StoreWithRefKeep: return "store_with_ref_keep";
         case OpCode::GetProp:       return "get_prop";
         case OpCode::SetProp:       return "set_prop";
@@ -598,6 +602,10 @@ const VM::Handler* VM::handlers() {
         &VM::opLoadLexSlot,
         &VM::opStoreLexSlot,
         &VM::opUpdateLexSlot,
+        &VM::opSetClosureAt,
+        &VM::opLoadClosureSlot,
+        &VM::opStoreClosureSlot,
+        &VM::opUpdateClosureSlot,
     };
     return table;
 }
@@ -3442,7 +3450,7 @@ Value* VM::opCommitIterationEnv() {
 
 Value* VM::opPushFunction() {
     const std::vector<uint8_t>& bytes = code_->bytecode;
-    if (bytes.size() - pc_ < 20) {
+    if (bytes.size() - pc_ < 24) {
         return badBytecode("push_function: truncated operand");
     }
     uint32_t entryPc = readU32(bytes.data() + pc_);
@@ -3450,12 +3458,13 @@ Value* VM::opPushFunction() {
     uint32_t flags = readU32(bytes.data() + pc_ + 8);
     uint32_t sourceOffset = readU32(bytes.data() + pc_ + 12);
     uint32_t sourceLength = readU32(bytes.data() + pc_ + 16);
-    pc_ += 20;
+    uint32_t captureSlotCount = readU32(bytes.data() + pc_ + 20);
+    pc_ += 24;
 
     Value* fn = ctx_->createScriptFunction(
         code_, entryPc, paramCount, (flags & kFunctionHasRest) != 0,
         (flags & kFunctionConstructible) != 0,
-        (flags & kFunctionHasPrototype) != 0);
+        (flags & kFunctionHasPrototype) != 0, {}, captureSlotCount);
     if (fn == ctx_->oomValue()) return fn;
     if (code_->sourceText != nullptr && sourceLength != 0) {
         ctx_->setFunctionSource(
@@ -3529,6 +3538,154 @@ Value* VM::opSetClosure() {
 
     Value* result = ctx_->setClosure(top(), *name);
     if (detail::isErrorValue(result)) return fail(result);
+    return nullptr;
+}
+
+Value* VM::opSetClosureAt() {
+    const std::vector<uint8_t>& bytes = code_->bytecode;
+    if (bytes.size() - pc_ < 8) {
+        return badBytecode("set_closure_at: truncated operand");
+    }
+    uint32_t nameIndex = readU32(bytes.data() + pc_);
+    uint32_t slot = readU32(bytes.data() + pc_ + 4);
+    pc_ += 8;
+    const std::string* name = stringOperand(nameIndex);
+    if (name == nullptr) {
+        return badBytecode("set_closure_at: name index out of range");
+    }
+    if (stack_.empty()) {
+        return badBytecode("set_closure_at: operand stack underflow");
+    }
+    Value* result = ctx_->setClosureAt(top(), *name, slot);
+    if (detail::isErrorValue(result)) return fail(result);
+    return nullptr;
+}
+
+Scope* VM::closureScope() const {
+    // 脚本函数调用：execScope 的直接父是 closureScope（FunctionInvoke）。
+    // 模块顶层/静态块等没有独立 closureScope 的入口返回 nullptr。
+    return entryScope_ != nullptr ? entryScope_->parent() : nullptr;
+}
+
+Value* VM::opLoadClosureSlot() {
+    const std::vector<uint8_t>& bytes = code_->bytecode;
+    if (bytes.size() - pc_ < 8) {
+        return badBytecode("load_closure_slot: truncated operands");
+    }
+    uint32_t slot = readU32(bytes.data() + pc_);
+    uint32_t nameIndex = readU32(bytes.data() + pc_ + 4);
+    pc_ += 8;
+    const std::string* name = stringOperand(nameIndex);
+    if (name == nullptr) {
+        return badBytecode("load_closure_slot: name index out of range");
+    }
+    Value* result = nullptr;
+    if (Scope* scope = closureScope()) {
+        result = ctx_->loadLocalSlot(scope, slot, *name);
+    }
+    // 槽位缺失（with/导入回退、Environment 模式）按名字查找。
+    if (result == nullptr) result = ctx_->load(*name);
+    if (detail::isErrorValue(result)) return fail(result);
+    Value* snapshot = immediate_->cloneValueImmediate(result);
+    if (snapshot == ctx_->oomValue()) return fail(snapshot);
+    push(snapshot);
+    return nullptr;
+}
+
+Value* VM::opStoreClosureSlot() {
+    const std::vector<uint8_t>& bytes = code_->bytecode;
+    if (bytes.size() - pc_ < 8) {
+        return badBytecode("store_closure_slot: truncated operands");
+    }
+    uint32_t slot = readU32(bytes.data() + pc_);
+    uint32_t nameIndex = readU32(bytes.data() + pc_ + 4);
+    pc_ += 8;
+    const std::string* name = stringOperand(nameIndex);
+    if (name == nullptr) {
+        return badBytecode("store_closure_slot: name index out of range");
+    }
+    if (stack_.empty()) {
+        return badBytecode("store_closure_slot: operand stack underflow");
+    }
+    Value* value = pop();
+    Value* result = nullptr;
+    if (Scope* scope = closureScope()) {
+        result = ctx_->storeLocalSlot(scope, slot, *name, value);
+    }
+    if (result == nullptr) result = ctx_->store(*name, value);
+    if (detail::isErrorValue(result)) return fail(result);
+    return nullptr;
+}
+
+Value* VM::opUpdateClosureSlot() {
+    const std::vector<uint8_t>& bytes = code_->bytecode;
+    if (bytes.size() - pc_ < 12) {
+        return badBytecode("update_closure_slot: truncated operands");
+    }
+    uint32_t slot = readU32(bytes.data() + pc_);
+    uint32_t nameIndex = readU32(bytes.data() + pc_ + 4);
+    uint32_t flags = readU32(bytes.data() + pc_ + 8);
+    pc_ += 12;
+    const std::string* name = stringOperand(nameIndex);
+    if (name == nullptr) {
+        return badBytecode("update_closure_slot: name index out of range");
+    }
+    return updateClosureSlot(slot, *name, (flags & 1u) != 0,
+                             (flags & 2u) != 0);
+}
+
+Value* VM::updateClosureSlot(uint32_t slot, const std::string& name,
+                             bool increment, bool postfix) {
+    Scope* scope = closureScope();
+    Value* binding = nullptr;
+    if (scope != nullptr) {
+        binding = ctx_->loadLocalSlot(scope, slot, name);
+        if (binding != nullptr && detail::isErrorValue(binding)) {
+            return fail(binding);
+        }
+    }
+    const bool useSlot = binding != nullptr;
+    if (!useSlot) {
+        binding = ctx_->load(name);
+        if (detail::isErrorValue(binding)) return fail(binding);
+    }
+    TempValueRef bindingPin(immediate_, binding);
+    auto storeUpdated = [&](Value* updated) -> Value* {
+        Value* stored = nullptr;
+        if (useSlot) stored = ctx_->storeLocalSlot(scope, slot, name, updated);
+        if (stored == nullptr) stored = ctx_->store(name, updated);
+        return stored;
+    };
+    if (binding->type()->kind() == TypeKind::Number) {
+        const double n = detail::numberValue(binding);
+        Value* updated =
+            immediate_->createImmediateNumber(increment ? n + 1.0 : n - 1.0);
+        if (detail::isErrorValue(updated)) return fail(updated);
+        TempValueRef updatedPin(immediate_, updated);
+        Value* stored = storeUpdated(updated);
+        if (detail::isErrorValue(stored)) return fail(stored);
+        push(postfix ? immediate_->createImmediateNumber(n) : updated);
+        return nullptr;
+    }
+    Value* old = immediate_->cloneValueImmediate(binding);
+    if (old == ctx_->oomValue()) return fail(old);
+    TempValueRef oldPin(immediate_, old);
+    Value* numeric = detail::toNumericValue(ctx_, old);
+    if (detail::isErrorValue(numeric)) return fail(numeric);
+    TempValueRef numericPin(immediate_, numeric);
+    Value* one = numeric->type()->kind() == TypeKind::BigInt
+                     ? immediate_->createImmediateBigInt(neo::bigint::BigInt(1))
+                     : immediate_->createImmediateNumber(1.0);
+    if (detail::isErrorValue(one)) return fail(one);
+    TempValueRef onePin(immediate_, one);
+    Value* updated = ctx_->binaryOp(
+        increment ? BinaryOperator::Add : BinaryOperator::Sub, numeric, one);
+    if (detail::isErrorValue(updated)) return fail(updated);
+    if (detail::isInterruptValue(updated)) return updated;
+    TempValueRef updatedPin(immediate_, updated);
+    Value* stored = storeUpdated(updated);
+    if (detail::isErrorValue(stored)) return fail(stored);
+    push(postfix ? numeric : updated);
     return nullptr;
 }
 

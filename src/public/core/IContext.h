@@ -1161,7 +1161,8 @@ public:
                                         size_t paramCount, bool hasRest,
                                         bool constructible,
                                         bool hasPrototypeProperty,
-                                        std::string_view bindName = {}) = 0;
+                                        std::string_view bindName = {},
+                                        uint32_t captureSlotCount = 0) = 0;
 
     // createScriptClassConstructor: 创建脚本 class 构造器（ClassData）。
     // superCtor 为 nullptr 表示 base；Null Value 表示 extends null。负责创建
@@ -1206,6 +1207,12 @@ public:
     // 查找沿 current 的 parent 链（lookupChain）。
     // 返回 fn（成功），或 Exception（找不到变量 / fn 非函数）。
     virtual Value* setClosure(Value* fn, std::string_view name) = 0;
+
+    // setClosureAt: 同 setClosure，但静态捕获绑定落到 closureScope 的指定槽位
+    // （ADR-070 Phase 3）。with/导入/全局回退仍按名字定义（槽位留空触发
+    // 读取侧按名字回退）。
+    virtual Value* setClosureAt(Value* fn, std::string_view name,
+                                uint32_t slot) = 0;
 
     // captureValue: 直接把任意 Value 注入函数的闭包作用域（ADR-043）。
     // NativeFn 是裸函数指针，无法捕获 C++ 状态；内建（Promise 的 resolve/reject、

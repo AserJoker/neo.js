@@ -242,6 +242,14 @@ public:
             layout.argumentsSlotCount = entry.second.arguments->slotCount;
             layout.bodySlotCount = entry.second.body->slotCount;
         }
+        // 闭包捕获布局（ADR-070 Phase 3）：仅真实函数（有 FunctionLayout）。
+        for (const auto& entry : captureSlots_) {
+            auto* layout = annotations_.get<FunctionLayout>(entry.first);
+            if (layout == nullptr) continue;
+            layout->captures = entry.second;
+            layout->captureSlotCount =
+                static_cast<uint32_t>(entry.second.size());
+        }
         // 块级布局：Block 作用域（含 switch CaseBlock）的槽位表。
         for (const auto& entry : graph_.scopes) {
             ShadowScope* scope = entry.second;
@@ -490,6 +498,21 @@ private:
                 annotation.slot = binding.slot;
                 annotation.slotScopeId = found->owner;
             }
+        } else if (location == BindingLocation::Captured &&
+                   crossedWith == nullptr &&
+                   binding.kind != ShadowBindingKind::Import &&
+                   graph_.functions.count(currentOwner) != 0) {
+            // 闭包捕获槽位（ADR-070 Phase 3）：穿透捕获保证该名字已登记到
+            // 当前函数；其 closureScope 静态布局由 registerCaptures 分配下标。
+            registerCaptures(identifier.name, bindingOwner);
+            const auto ownerIt = captureSlots_.find(currentOwner);
+            if (ownerIt != captureSlots_.end()) {
+                const auto slotIt = ownerIt->second.find(identifier.name);
+                if (slotIt != ownerIt->second.end()) {
+                    annotation.slotScope = 4;
+                    annotation.slot = slotIt->second;
+                }
+            }
         }
 
         if (binding.kind == ShadowBindingKind::Arguments) {
@@ -527,6 +550,11 @@ private:
             if (*it == bindingOwner) break;
             if (*it == programId_) continue;
             captures_[*it].insert(name);
+            // 捕获槽位下标：同一次解析内按首次登记顺序稳定分配。
+            auto& slots = captureSlots_[*it];
+            if (slots.find(name) == slots.end()) {
+                slots.emplace(name, static_cast<uint32_t>(slots.size()));
+            }
         }
     }
 
@@ -538,6 +566,8 @@ private:
     std::unordered_map<NodeId, NodeId> fieldOwnerForValue_;
     std::unordered_set<NodeId> nonReference_;
     std::unordered_map<NodeId, std::unordered_set<std::string>> captures_;
+    std::unordered_map<NodeId, std::unordered_map<std::string, uint32_t>>
+        captureSlots_;
     std::vector<NodeId> ownerStack_;
     bool anyDirectEval_ = false;
 };

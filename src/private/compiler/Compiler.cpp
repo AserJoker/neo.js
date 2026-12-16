@@ -3602,6 +3602,10 @@ void Compiler::emitSlotLoad(const sema::IdentifierBinding& binding,
         code_->loadLexSlot(binding.slotScopeId, binding.slot, name);
         return;
     }
+    if (binding.slotScope == 4) {
+        code_->loadClosureSlot(binding.slot, name);
+        return;
+    }
     code_->loadSlot(binding.slotScope, binding.slot, name);
 }
 
@@ -3609,6 +3613,10 @@ void Compiler::emitSlotStore(const sema::IdentifierBinding& binding,
                              const std::string& name) {
     if (binding.slotScope == 3) {
         code_->storeLexSlot(binding.slotScopeId, binding.slot, name);
+        return;
+    }
+    if (binding.slotScope == 4) {
+        code_->storeClosureSlot(binding.slot, name);
         return;
     }
     code_->storeSlot(binding.slotScope, binding.slot, name);
@@ -3620,6 +3628,10 @@ void Compiler::emitSlotUpdate(const sema::IdentifierBinding& binding,
     if (binding.slotScope == 3) {
         code_->updateLexSlot(binding.slotScopeId, binding.slot, name, increment,
                              postfix);
+        return;
+    }
+    if (binding.slotScope == 4) {
+        code_->updateClosureSlot(binding.slot, name, increment, postfix);
         return;
     }
     code_->updateSlot(binding.slotScope, binding.slot, name, increment, postfix);
@@ -5348,7 +5360,13 @@ void Compiler::compileFunctionObject(const Node& node,
         fnRange.end.offset > fnRange.start.offset
             ? fnRange.end.offset - fnRange.start.offset
             : 0);
-    code_->pushFunction(entryPc, paramCount, flags, sourceOffset, sourceLength);
+    // 闭包捕获布局（ADR-070 Phase 3）：预留静态槽位后再逐个按槽位捕获。
+    const sema::FunctionLayout* fnLayout =
+        sema_.annotations.get<sema::FunctionLayout>(node.id());
+    const uint32_t captureSlotCount =
+        fnLayout != nullptr ? fnLayout->captureSlotCount : 0;
+    code_->pushFunction(entryPc, paramCount, flags, sourceOffset, sourceLength,
+                        captureSlotCount);
     if (lengthCount != paramCount) code_->setFunctionLength(lengthCount);
     // 非严格普通函数带自有 caller/arguments（Annex B.3.5）；严格函数、方法、
     // 生成器/async、箭头不创建（§10.2.1.2）。
@@ -5372,6 +5390,13 @@ void Compiler::compileFunctionObject(const Node& node,
     if (const auto* captures =
             sema_.annotations.get<sema::FunctionCaptures>(node.id())) {
         for (const std::string& capture : captures->names) {
+            if (fnLayout != nullptr) {
+                const auto it = fnLayout->captures.find(capture);
+                if (it != fnLayout->captures.end()) {
+                    code_->setClosureAt(capture, it->second);
+                    continue;
+                }
+            }
             code_->setClosure(capture);
         }
     }

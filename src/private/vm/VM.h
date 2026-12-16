@@ -253,6 +253,15 @@ private:
                                     bool postfix);
     // 恢复执行时按当前作用域链重建 id→块作用域映射。
     void rebuildLexScopes();
+    // —— 闭包捕获槽位（ADR-070 Phase 3）——
+    // 当前函数的 closureScope（入口 execScope 的父）；非函数入口返回 nullptr。
+    neo::core::Scope* closureScope() const;
+    neo::core::Value* opSetClosureAt();
+    neo::core::Value* opLoadClosureSlot();
+    neo::core::Value* opStoreClosureSlot();
+    neo::core::Value* opUpdateClosureSlot();
+    neo::core::Value* updateClosureSlot(uint32_t slot, const std::string& name,
+                                        bool increment, bool postfix);
     // scopeKind → 执行作用域（1=参数作用域，2=函数体作用域）；无效返回 nullptr。
     neo::core::Scope* slotScope(uint32_t scopeKind) const;
     neo::core::Value* updateSlot(uint32_t scopeKind, uint32_t slot,

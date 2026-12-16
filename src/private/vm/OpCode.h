@@ -503,11 +503,22 @@ enum class OpCode : uint16_t {
     StoreLexSlot,
     // u32 scopeId, u32 slot, u32 nameIndex, u32 flags：[] → [result]。
     UpdateLexSlot,
+
+    // —— 闭包捕获槽位（ADR-070 Phase 3）——
+    // u32 nameIndex, u32 slot：按 set_closure 语义把名字绑进 closureScope
+    // 的静态槽位（with/导入/全局回退仍按名字定义）。
+    SetClosureAt,
+    // u32 slot, u32 nameIndex：[] → [value]；槽位缺失回退按名字查找。
+    LoadClosureSlot,
+    // u32 slot, u32 nameIndex：[value] → []。
+    StoreClosureSlot,
+    // u32 slot, u32 nameIndex, u32 flags：[] → [result]。
+    UpdateClosureSlot,
 };
 
 // 指令总数（分派表大小）。
 inline constexpr size_t kOpCodeCount =
-    static_cast<size_t>(OpCode::UpdateLexSlot) + 1;
+    static_cast<size_t>(OpCode::UpdateClosureSlot) + 1;
 
 // Define 的 flags 位。未置位即 false：
 //   mutable    —— 绑定可被 store 改写（const 为 false）

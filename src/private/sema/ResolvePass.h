@@ -53,8 +53,9 @@ struct IdentifierBinding final : IMeta {
     // 这类名字可跳过中间作用域，直接查全局对象属性（无 TDZ、无声明记录）。
     bool objectRecordBinding = false;
     // 槽位访问（ADR-070）：0=不可用，1=FunctionArguments，2=FunctionBody，
-    // 3=块级词法作用域（用 slotScopeId 定位运行期作用域）。
-    // 仅同函数内（Local）、未跨越 with 的引用可用。
+    // 3=块级词法作用域（用 slotScopeId 定位运行期作用域），
+    // 4=当前函数 closureScope 内的捕获槽位（Captured）。
+    // 1-3 仅同函数内（Local）、未跨越 with 的引用可用。
     uint8_t slotScope = 0;
     uint32_t slot = 0;
     // slotScope==3 时的块作用域 NodeId（Compiler 以同一 id 标记运行期作用域）。
@@ -69,6 +70,10 @@ struct FunctionLayout final : IMeta {
     // 两个函数级作用域的槽位总数（Compiler 据此在序言预留槽位区间）。
     uint32_t argumentsSlotCount = 0;
     uint32_t bodySlotCount = 0;
+    // 闭包捕获槽位（ADR-070 Phase 3）：closureScope 内的名字→槽位。
+    // 静态捕获按该下标定义，函数体内的 Captured 引用直接读写同一槽位。
+    std::unordered_map<std::string, uint32_t> captures;
+    uint32_t captureSlotCount = 0;
 };
 
 // 块级布局（ADR-070 Phase 2）：Block/Catch 作用域的名字→槽位下标，

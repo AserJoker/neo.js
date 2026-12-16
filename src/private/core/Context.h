@@ -488,7 +488,8 @@ public:
     Value* createScriptFunction(const vm::Code* code, uint32_t entryPc,
                                 size_t paramCount, bool hasRest,
                                 bool constructible, bool hasPrototypeProperty,
-                                std::string_view bindName = {}) override;
+                                std::string_view bindName = {},
+                                uint32_t captureSlotCount = 0) override;
     Value* createScriptClassConstructor(const vm::Code* code, uint32_t entryPc,
                                         size_t paramCount, bool hasRest,
                                         bool isDerived, Value* superCtor,
@@ -505,6 +506,8 @@ public:
     Value* createLiteralString(std::string_view s) override;
     Value* copyForStorage(Value* source) override;
     Value* setClosure(Value* fn, std::string_view name) override;
+    Value* setClosureAt(Value* fn, std::string_view name,
+                        uint32_t slot) override;
     Value* captureValue(Value* fn, std::string_view name, Value* value) override;
 
     // 对象与属性

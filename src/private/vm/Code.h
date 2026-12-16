@@ -737,13 +737,15 @@ struct Code {
                           uint32_t flags = kFunctionConstructible |
                                            kFunctionHasPrototype,
                           uint32_t sourceOffset = 0,
-                          uint32_t sourceLength = 0) {
+                          uint32_t sourceLength = 0,
+                          uint32_t captureSlotCount = 0) {
         uint32_t pc = emitOp(OpCode::PushFunction);
         emitU32(entryPc);
         emitU32(paramCount);
         emitU32(flags);
         emitU32(sourceOffset);
         emitU32(sourceLength);
+        emitU32(captureSlotCount);
         return pc;
     }
     uint32_t setParamNames(const std::vector<std::string>& names) {
@@ -755,6 +757,33 @@ struct Code {
     uint32_t setClosure(std::string_view name) {
         uint32_t pc = emitOp(OpCode::SetClosure);
         emitU32(addString(std::string(name)));
+        return pc;
+    }
+    // —— 闭包捕获槽位（ADR-070 Phase 3）——
+    uint32_t setClosureAt(std::string_view name, uint32_t slot) {
+        uint32_t pc = emitOp(OpCode::SetClosureAt);
+        emitU32(addString(std::string(name)));
+        emitU32(slot);
+        return pc;
+    }
+    uint32_t loadClosureSlot(uint32_t slot, std::string_view name) {
+        uint32_t pc = emitOp(OpCode::LoadClosureSlot);
+        emitU32(slot);
+        emitU32(addString(std::string(name)));
+        return pc;
+    }
+    uint32_t storeClosureSlot(uint32_t slot, std::string_view name) {
+        uint32_t pc = emitOp(OpCode::StoreClosureSlot);
+        emitU32(slot);
+        emitU32(addString(std::string(name)));
+        return pc;
+    }
+    uint32_t updateClosureSlot(uint32_t slot, std::string_view name,
+                               bool increment, bool postfix) {
+        uint32_t pc = emitOp(OpCode::UpdateClosureSlot);
+        emitU32(slot);
+        emitU32(addString(std::string(name)));
+        emitU32((increment ? 1u : 0u) | (postfix ? 2u : 0u));
         return pc;
     }
     uint32_t setFuncName(std::string_view name) {
