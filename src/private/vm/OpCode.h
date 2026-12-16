@@ -129,6 +129,10 @@ enum class OpCode : uint16_t {
     // 当前作用域无该绑定时才定义（完成值保存槽的惰性定义）。
     DefineIfMissing,  // u32 Code::strings 下标（名字）
     Store,        // u32 Code::strings 下标（名字）
+    // 同 Store，但 Sema 已保证该名字是 Script 顶层 var/函数（global object
+    // 属性记录）：跳过中间作用域与声明记录，直接 setProperty 全局对象。
+    // [value] → [value]（赋值表达式结果）。
+    StoreGlobal,  // u32 Code::strings 下标（名字）
     // u32 名字：[value] → []，写入变量环境绑定（跳过词法作用域）。
     // Annex B.3.3 块级函数同步到外层 var 绑定用。
     StoreVar,
@@ -470,11 +474,14 @@ enum class OpCode : uint16_t {
     // load; inc/dec; dup; store（前缀）：[] → [result]。
     // flags: bit0 = 自增（1）/ 自减（0）；bit1 = 后缀（1）/ 前缀（0）。
     UpdateLocal,
+    // 同 UpdateLocal，但名字是 Script 顶层 var/函数：读写都走全局对象属性
+    // 记录（load_global + store_global），跳过中间作用域。
+    UpdateGlobal,
 };
 
 // 指令总数（分派表大小）。
 inline constexpr size_t kOpCodeCount =
-    static_cast<size_t>(OpCode::UpdateLocal) + 1;
+    static_cast<size_t>(OpCode::UpdateGlobal) + 1;
 
 // Define 的 flags 位。未置位即 false：
 //   mutable    —— 绑定可被 store 改写（const 为 false）

@@ -2121,7 +2121,7 @@ void Compiler::compileExportAllDeclaration(
 // —— 表达式 ——
 
 void Compiler::compileIdentifier(const frontend::Identifier& node) {
-    if (isGlobalFastLoad(node)) {
+    if (isGlobalFastBinding(node)) {
         code_->loadGlobal(node.name);
         return;
     }
@@ -3393,6 +3393,17 @@ void Compiler::compileAssignmentExpression(
             code_->storeWithRef(name);
             return;
         }
+        // Script 顶层 var/函数固定在 global object 属性上：引用不会在 RHS
+        // 求值期间改变（无 with、无直接 eval），可直接求值 RHS 后写回。
+        if (isGlobalFastBinding(*node.left)) {
+            if (node.left->isParenthesized()) {
+                compileExpression(*node.right);
+            } else {
+                compileNamedExpression(*node.right, name);
+            }
+            code_->storeGlobal(name);
+            return;
+        }
         // 声明式绑定：引用在 RHS 前捕获（§13.15.2），避免直接 eval 注入
         // 更内层同名 var 后写错目标。
         const bool slotRef = isDeclarativeBinding(*node.left);
@@ -3419,13 +3430,23 @@ void Compiler::compileAssignmentExpression(
 
     if (logical) {
         // x &&= rhs：旧值短路时保留旧值，否则求值 rhs 并写回。
-        code_->load(name);
+        const bool globalFast = isGlobalFastBinding(*node.left);
+        if (globalFast) {
+            code_->loadGlobal(name);
+        } else {
+            code_->load(name);
+        }
         code_->dup();
         uint32_t keep = emitLogicalShortCircuit(node.op);
         code_->pop();
         compileNamedExpression(*node.right, name);
-        code_->dup();
-        code_->store(name);
+        if (globalFast) {
+            // storeGlobal 已把赋值结果压回栈。
+            code_->storeGlobal(name);
+        } else {
+            code_->dup();
+            code_->store(name);
+        }
         uint32_t end = code_->jmp();
         code_->patchU32(keep + 2, code_->here());
         code_->patchU32(end + 2, code_->here());
@@ -3439,6 +3460,14 @@ void Compiler::compileAssignmentExpression(
         compileExpression(*node.right);
         if (!emitCompoundBinary(node.op, node)) return;
         code_->storeWithRef(name);
+        return;
+    }
+    // Script 顶层 var/函数：读写直接走全局对象属性记录。
+    if (isGlobalFastBinding(*node.left)) {
+        code_->loadGlobal(name);
+        compileExpression(*node.right);
+        if (!emitCompoundBinary(node.op, node)) return;
+        code_->storeGlobal(name);
         return;
     }
     // 复合赋值：引用捕获 → 读旧值 → 右值 → 运算 → 写回同一引用。
@@ -3465,7 +3494,7 @@ bool Compiler::isDeclarativeBinding(const frontend::Node& identifier) const {
            binding->location == sema::BindingLocation::Captured;
 }
 
-bool Compiler::isGlobalFastLoad(const frontend::Node& identifier) const {
+bool Compiler::isGlobalFastBinding(const frontend::Node& identifier) const {
     const auto* binding =
         sema_.annotations.get<sema::IdentifierBinding>(identifier.id());
     if (binding == nullptr) return false;
@@ -3657,9 +3686,12 @@ void Compiler::compileUpdateExpression(
     }
     // 标识符 ++/-- 融合为单条指令：load/toNumeric/(clone/swap)/inc/store 的
     // 逐步语义由 VM 在一条指令内完成，省去中间栈流量与分派。
-    code_->updateLocal(name,
-                       node.op == frontend::UpdateOperator::Increment,
-                       !node.prefix);
+    const bool increment = node.op == frontend::UpdateOperator::Increment;
+    if (isGlobalFastBinding(*node.argument)) {
+        code_->updateGlobal(name, increment, !node.prefix);
+    } else {
+        code_->updateLocal(name, increment, !node.prefix);
+    }
 }
 
 // —— 函数 ——

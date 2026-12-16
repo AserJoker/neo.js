@@ -1417,6 +1417,11 @@ public:
                           bool varBinding = false) = 0;
     virtual Value* store(std::string_view name, Value* source) = 0;
 
+    // storeGlobal: 已由 Sema 证明为 Script 顶层 var/函数绑定的标识符写入。
+    // 跳过中间作用域与声明记录，直接对 global object 属性 SetMutableBinding
+    // （严格模式下属性不存在报 ReferenceError）。
+    virtual Value* storeGlobal(std::string_view name, Value* source) = 0;
+
     // storeVar: 写入变量环境绑定（跳过中间的词法作用域）。
     // 目标依次为 eval 变量环境、当前函数环境、模块根。用于 Annex B.3.3
     // 块级函数同步到外层 var 绑定。

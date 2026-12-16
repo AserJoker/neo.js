@@ -324,6 +324,11 @@ struct Code {
         emitU32(addString(std::string(name)));
         return pc;
     }
+    uint32_t storeGlobal(std::string_view name) {
+        uint32_t pc = emitOp(OpCode::StoreGlobal);
+        emitU32(addString(std::string(name)));
+        return pc;
+    }
     uint32_t storeVar(std::string_view name) {
         uint32_t pc = emitOp(OpCode::StoreVar);
         emitU32(addString(std::string(name)));
@@ -337,6 +342,13 @@ struct Code {
     // 标识符 ++/-- 融合：[] → [result]。
     uint32_t updateLocal(std::string_view name, bool increment, bool postfix) {
         uint32_t pc = emitOp(OpCode::UpdateLocal);
+        emitU32(addString(std::string(name)));
+        emitU32((increment ? 1u : 0u) | (postfix ? 2u : 0u));
+        return pc;
+    }
+    // Script 顶层 var/函数的 ++/--：读写走全局对象属性记录。
+    uint32_t updateGlobal(std::string_view name, bool increment, bool postfix) {
+        uint32_t pc = emitOp(OpCode::UpdateGlobal);
         emitU32(addString(std::string(name)));
         emitU32((increment ? 1u : 0u) | (postfix ? 2u : 0u));
         return pc;

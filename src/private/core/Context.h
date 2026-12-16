@@ -834,6 +834,7 @@ public:
                   bool initialized = true,
                   bool varBinding = false) override;
     Value* store(std::string_view name, Value* source) override;
+    Value* storeGlobal(std::string_view name, Value* source) override;
     Value* storeVar(std::string_view name, Value* source) override;
     Value* storeGlobalVar(std::string_view name, Value* source) override;
     Value* initialize(std::string_view name, Value* source) override;

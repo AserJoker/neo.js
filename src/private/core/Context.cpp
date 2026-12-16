@@ -4801,6 +4801,24 @@ Value* Context::store(std::string_view name, Value* source) {
     return setProperty(globalObject_, name, source);
 }
 
+Value* Context::storeGlobal(std::string_view name, Value* source) {
+    NEO_PERF_SCOPE(ctx_store);
+    if (isErrorValue(source)) return source;
+    // Sema 保证该名字是 Script 顶层 var/函数（global object 属性记录）：
+    // 跳过中间作用域与声明记录，直接走对象记录的 SetMutableBinding。
+    Value* result = nullptr;
+    Scope::StoreOutcome outcome =
+        static_cast<GlobalScope*>(global_)->store(this, name, source, result);
+    if (outcome == Scope::StoreOutcome::Handled) return result;
+    if (outcome == Scope::StoreOutcome::Error) return result;
+    // NotFound：严格模式属性不存在 → ReferenceError；宽松模式兜底创建。
+    if (hasFlag("strict")) {
+        return detail::referenceError(
+            this, "Assignment to undeclared identifier '" + std::string(name) + "'");
+    }
+    return setProperty(globalObject_, name, source);
+}
+
 Value* Context::storeGlobalVar(std::string_view name, Value* source) {
     if (isErrorValue(source)) return source;
     // 全局环境记录是对象记录：SetMutableBinding 即对已有全局属性赋值，

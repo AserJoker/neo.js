@@ -157,6 +157,7 @@ const char* opCodeName(OpCode op) {
         case OpCode::LoadGlobal:    return "load_global";
         case OpCode::DefineIfMissing: return "define_if_missing";
         case OpCode::Store:         return "store";
+        case OpCode::StoreGlobal:   return "store_global";
         case OpCode::StoreVar:      return "store_var";
         case OpCode::ResolveWithRef: return "resolve_with_ref";
         case OpCode::StoreWithRef:  return "store_with_ref";
@@ -172,6 +173,7 @@ const char* opCodeName(OpCode op) {
         case OpCode::DirectEvalMethodTail: return "direct_eval_method_tail";
         case OpCode::StoreGlobalVar: return "store_global_var";
         case OpCode::UpdateLocal: return "update_local";
+        case OpCode::UpdateGlobal: return "update_global";
         case OpCode::StoreWithRefKeep: return "store_with_ref_keep";
         case OpCode::GetProp:       return "get_prop";
         case OpCode::SetProp:       return "set_prop";
@@ -408,6 +410,7 @@ const VM::Handler* VM::handlers() {
         &VM::opLoadGlobal,
         &VM::opDefineIfMissing,
         &VM::opStore,
+        &VM::opStoreGlobal,
         &VM::opStoreVar,
         &VM::opResolveWithRef,
         &VM::opStoreWithRef,
@@ -574,6 +577,7 @@ const VM::Handler* VM::handlers() {
         &VM::opDirectEvalMethodTail,
         &VM::opStoreGlobalVar,
         &VM::opUpdateLocal,
+        &VM::opUpdateGlobal,
     };
     return table;
 }
@@ -1655,6 +1659,30 @@ Value* VM::opStore() {
     return nullptr;
 }
 
+Value* VM::opStoreGlobal() {
+    const std::vector<uint8_t>& bytes = code_->bytecode;
+    if (bytes.size() - pc_ < 4) {
+        return badBytecode("store_global: truncated operand");
+    }
+    uint32_t nameIndex = readU32(bytes.data() + pc_);
+    pc_ += 4;
+
+    const std::string* name = stringOperand(nameIndex);
+    if (name == nullptr) {
+        return badBytecode("store_global: name index out of range");
+    }
+    if (stack_.empty()) {
+        return badBytecode("store_global: operand stack underflow");
+    }
+
+    Value* value = pop();
+    Value* result = ctx_->storeGlobal(*name, value);
+    if (detail::isErrorValue(result)) return fail(result);
+    // 赋值表达式结果即 RHS（与 store_ref 一致）。
+    push(value);
+    return nullptr;
+}
+
 Value* VM::opStoreVar() {
     const std::vector<uint8_t>& bytes = code_->bytecode;
     if (bytes.size() - pc_ < 4) {
@@ -1707,11 +1735,28 @@ Value* VM::opUpdateLocal() {
     if (name == nullptr) {
         return badBytecode("update_local: name index out of range");
     }
-    const bool increment = (flags & 1u) != 0;
-    const bool postfix = (flags & 2u) != 0;
+    return updateIdentifier(*name, (flags & 1u) != 0, (flags & 2u) != 0, false);
+}
 
+Value* VM::opUpdateGlobal() {
+    const std::vector<uint8_t>& bytes = code_->bytecode;
+    if (bytes.size() - pc_ < 8) {
+        return badBytecode("update_global: truncated operand");
+    }
+    uint32_t nameIndex = readU32(bytes.data() + pc_);
+    uint32_t flags = readU32(bytes.data() + pc_ + 4);
+    pc_ += 8;
+    const std::string* name = stringOperand(nameIndex);
+    if (name == nullptr) {
+        return badBytecode("update_global: name index out of range");
+    }
+    return updateIdentifier(*name, (flags & 1u) != 0, (flags & 2u) != 0, true);
+}
+
+Value* VM::updateIdentifier(const std::string& name, bool increment,
+                            bool postfix, bool global) {
     // 绑定槽是活引用：先取快照，避免写回时原地改写正在读取的值。
-    Value* binding = ctx_->load(*name);
+    Value* binding = global ? ctx_->loadGlobal(name) : ctx_->load(name);
     if (detail::isErrorValue(binding)) return fail(binding);
     TempValueRef bindingPin(immediate_, binding);
     // 数字快路径（ADR-068 L3-2）：跳过 clone/toNumeric/通用二元运算。
@@ -1721,7 +1766,8 @@ Value* VM::opUpdateLocal() {
             immediate_->createImmediateNumber(increment ? n + 1.0 : n - 1.0);
         if (detail::isErrorValue(updated)) return fail(updated);
         TempValueRef updatedPin(immediate_, updated);
-        Value* stored = ctx_->store(*name, updated);
+        Value* stored =
+            global ? ctx_->storeGlobal(name, updated) : ctx_->store(name, updated);
         if (detail::isErrorValue(stored)) return fail(stored);
         push(postfix ? immediate_->createImmediateNumber(n) : updated);
         return nullptr;
@@ -1746,7 +1792,8 @@ Value* VM::opUpdateLocal() {
     if (detail::isInterruptValue(updated)) return updated;
     TempValueRef updatedPin(immediate_, updated);
 
-    Value* stored = ctx_->store(*name, updated);
+    Value* stored =
+        global ? ctx_->storeGlobal(name, updated) : ctx_->store(name, updated);
     if (detail::isErrorValue(stored)) return fail(stored);
     push(postfix ? numeric : updated);
     return nullptr;

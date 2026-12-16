@@ -230,9 +230,15 @@ private:
     neo::core::Value* opSetFunctionLength();
     neo::core::Value* opSetFunctionSloppy();
     neo::core::Value* opStore();
+    neo::core::Value* opStoreGlobal();
     neo::core::Value* opStoreVar();
     neo::core::Value* opStoreGlobalVar();
     neo::core::Value* opUpdateLocal();
+    neo::core::Value* opUpdateGlobal();
+    // UpdateLocal/UpdateGlobal 共享实现：global 决定读写走 load/store 还是
+    // loadGlobal/storeGlobal。
+    neo::core::Value* updateIdentifier(const std::string& name, bool increment,
+                                       bool postfix, bool global);
     neo::core::Value* opResolveWithRef();
     neo::core::Value* opStoreWithRef();
     neo::core::Value* opLoadWithRef();
