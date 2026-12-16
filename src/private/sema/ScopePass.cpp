@@ -88,11 +88,6 @@ bool hasUseStrictDirective(const Node* body) {
         static_cast<const frontend::BlockStatement&>(*body).body);
 }
 
-struct PendingClass {
-    bool hasName = false;
-    BindingName name;
-};
-
 struct SwitchContext {
     NodeId switchId;
     ShadowScope* scope;
@@ -485,48 +480,45 @@ private:
         }
     }
 
+    // class 的类名绑定作用域必须在求值 heritage（extends 表达式）之前建立
+    // （§15.7.14 ClassDefinitionEvaluation）：`class x extends x {}` 中 extends
+    // 的 x 解析到内层尚未初始化的类名，读取须抛 ReferenceError。
+    void enterClassScope(Node& node, const Node* id) {
+        ShadowScope* scope = createScope(ShadowScopeKind::Class, current());
+        pushScope(node.id(), scope);
+        mapScope(node.id(), scope);
+        if (id != nullptr && id->kind() == NodeKind::Identifier) {
+            const auto& identifier = static_cast<const Identifier&>(*id);
+            declareBinding(scope,
+                           BindingName{identifier.name, identifier.range()},
+                           ShadowBindingKind::ClassName, false, true);
+        }
+    }
+
     void enterClassDeclaration(Node& node) {
         auto& declaration = static_cast<ClassDeclaration&>(node);
         if (declaration.id && declaration.id->kind() == NodeKind::Identifier) {
             const auto& identifier =
                 static_cast<const Identifier&>(*declaration.id);
+            // 外层 let/const 绑定与内层不可变类名绑定是两回事。
             declareBinding(current(),
                            BindingName{identifier.name, identifier.range()},
                            ShadowBindingKind::Class, true, false);
-            pendingClasses_.push_back(PendingClass{
-                true, BindingName{identifier.name, identifier.range()}});
-        } else {
-            pendingClasses_.push_back(PendingClass{});
         }
+        enterClassScope(node, declaration.id.get());
     }
 
     void enterClassExpression(Node& node) {
         auto& expression = static_cast<ClassExpression&>(node);
-        if (expression.id && expression.id->kind() == NodeKind::Identifier) {
-            const auto& identifier =
-                static_cast<const Identifier&>(*expression.id);
-            pendingClasses_.push_back(PendingClass{
-                true, BindingName{identifier.name, identifier.range()}});
-        } else {
-            pendingClasses_.push_back(PendingClass{});
-        }
+        enterClassScope(node, expression.id.get());
     }
 
     void enterClassBody(Node& node) {
         // 类体（含字段初始化器与方法）恒为严格模式。
+        // class 作用域已在 class 节点入口建立（heritage 必须在其中求值），
+        // 这里只把 ClassBody 节点映射到同一作用域。
         pushStrictness(true);
-        ShadowScope* scope = createScope(ShadowScopeKind::Class, current());
-        pushScope(node.id(), scope);
-        mapScope(node.id(), scope);
-
-        if (!pendingClasses_.empty()) {
-            PendingClass pending = std::move(pendingClasses_.back());
-            pendingClasses_.pop_back();
-            if (pending.hasName) {
-                declareBinding(scope, pending.name,
-                               ShadowBindingKind::ClassName, false, true);
-            }
-        }
+        mapScope(node.id(), current());
     }
 
     void enterStaticBlock(Node& node) {
@@ -822,7 +814,6 @@ private:
     std::unordered_map<NodeId, ShadowScope*> bodyScopes_;
     std::unordered_map<NodeId, ShadowScope*> withBodyScopes_;
     std::vector<SwitchContext> switchContexts_;
-    std::vector<PendingClass> pendingClasses_;
     std::vector<AnnexBCandidate> annexBCandidates_;
     std::unordered_set<NodeId> syntheticBlockFunctions_;
     std::unordered_set<NodeId> labelledFunctions_;
