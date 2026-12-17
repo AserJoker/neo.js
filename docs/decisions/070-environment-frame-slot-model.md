@@ -237,9 +237,22 @@ Release + PERF_PROBE 基线（10 次/基准）：
 `scope_push/pop` 与每轮迭代的作用域数量同阶，是后续「合并/瘦身作用域」
 唯一有测量支撑的候选。
 
-- 其余项（稀有容器惰性分配、合并冗余运行期作用域、computed-goto 分派）
-  依赖基准度量，暂缓：仓库尚无 ADR 要求的独立基准目标，先不动帧结构，
-  避免无法证明收益的重构。
+随后实施「稀有容器惰性分配」：`Scope::importBindings_`（仅模块）与
+`withBindings_`（仅 with 捕获）改为 `unique_ptr`，未使用时为零开销；
+`findWith/hasImport/findImport` 收口空容器判定。Scope 内联对象因此少了
+两个 `unordered_map`（MSVC 下约 128B/作用域），直接降低逐迭代建作用域的
+内存占用。实施后同口径复测：
+
+| workload | ms/run（前 → 后） | 变化 |
+|---|---|---|
+| locals   | 22.8 → 21.8 | -4% |
+| closures | 42.4 → 34.0 | -20% |
+| props    | 71.3 → 62.9 | -12% |
+
+- 验收：ctest 3010/3010；`language/statements/with` 181/181；
+  `language/module-code` 582 pass / 0 fail（17 skip）。
+- 其余项（合并冗余运行期作用域、computed-goto 分派）仍需独立设计，
+  暂缓。
 
 ## 度量与验收
 

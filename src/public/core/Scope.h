@@ -41,6 +41,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -121,12 +122,39 @@ private:
         namedValues_;  // 名字→slots_ 下标（借用 Value）
     // 导入绑定：本地名字别名到导出方的同一个 Value* 槽位（只读）。
     // 槽位由导出方模块作用域持有；本作用域登记到 values_ 保活。
-    std::unordered_map<std::string, Value*, TransparentStringHash,
-                       TransparentStringEqual>
-        importBindings_;
-    std::unordered_map<std::string, WithBinding, TransparentStringHash,
-                       TransparentStringEqual>
-        withBindings_;  // with 属性捕获
+    // 导入与 with 捕获都是稀有形态：惰性分配，避免每个作用域为两个空
+    // unordered_map 付出内联对象开销（ADR-070 Phase 4 容器惰性分配）。
+    using ImportBindings = std::unordered_map<std::string, Value*,
+                                              TransparentStringHash,
+                                              TransparentStringEqual>;
+    using WithBindings = std::unordered_map<std::string, WithBinding,
+                                            TransparentStringHash,
+                                            TransparentStringEqual>;
+    std::unique_ptr<ImportBindings> importBindings_;
+    std::unique_ptr<WithBindings> withBindings_;  // with 属性捕获
+
+    // 惰性容器访问（只读版本在容器未分配时返回空）。
+    WithBindings& ensureWithBindings() {
+        if (!withBindings_) withBindings_ = std::make_unique<WithBindings>();
+        return *withBindings_;
+    }
+    ImportBindings& ensureImportBindings() {
+        if (!importBindings_) importBindings_ = std::make_unique<ImportBindings>();
+        return *importBindings_;
+    }
+    const WithBinding* findWith(std::string_view name) const {
+        if (!withBindings_) return nullptr;
+        auto it = withBindings_->find(name);
+        return it == withBindings_->end() ? nullptr : &it->second;
+    }
+    bool hasImport(std::string_view name) const {
+        return importBindings_ && importBindings_->find(name) != importBindings_->end();
+    }
+    Value* findImport(std::string_view name) const {
+        if (!importBindings_) return nullptr;
+        auto it = importBindings_->find(name);
+        return it == importBindings_->end() ? nullptr : it->second;
+    }
     std::unordered_set<std::string, TransparentStringHash, TransparentStringEqual>
         flags_;  // 作用域标注（如 "strict"）
 
@@ -362,7 +390,7 @@ public:
     // 重名绑定覆盖旧条目（同时清除同名间接绑定）。
     void bind(std::string_view name, Value* v, bool mutableBinding = true) {
         assert(v == nullptr || !v->immediate());
-        importBindings_.erase(std::string(name));
+        if (importBindings_) importBindings_->erase(std::string(name));
         Binding binding{v, mutableBinding, true, false};
         auto it = namedValues_.find(name);
         if (it != namedValues_.end()) {
@@ -465,7 +493,7 @@ public:
     bool defineImport(std::string_view name, Value* slot) {
         if (bindingKind(name) != BindingKind::None) return false;
         add(slot);
-        importBindings_[std::string(name)] = slot;
+        ensureImportBindings()[std::string(name)] = slot;
         return true;
     }
 
@@ -475,7 +503,7 @@ public:
         if (bindingKind(name) != BindingKind::None) return false;
         add(withObject);
         add(key);
-        withBindings_[std::string(name)] = WithBinding{withObject, key};
+        ensureWithBindings()[std::string(name)] = WithBinding{withObject, key};
         return true;
     }
 
@@ -517,10 +545,10 @@ public:
         if (namedValues_.find(name) != namedValues_.end()) {
             return BindingKind::Direct;
         }
-        if (withBindings_.find(name) != withBindings_.end()) {
+        if (findWith(name) != nullptr) {
             return BindingKind::With;
         }
-        if (importBindings_.find(name) != importBindings_.end()) {
+        if (hasImport(name)) {
             return BindingKind::Import;
         }
         return BindingKind::None;
@@ -529,10 +557,10 @@ public:
     // 仅判定间接绑定（with/import），不查直接绑定。调用方通常已先用
     // lookupBinding 排除了直接绑定，可省掉一次 namedValues_ 查找。
     BindingKind indirectBindingKind(std::string_view name) const {
-        if (withBindings_.find(name) != withBindings_.end()) {
+        if (findWith(name) != nullptr) {
             return BindingKind::With;
         }
-        if (importBindings_.find(name) != importBindings_.end()) {
+        if (hasImport(name)) {
             return BindingKind::Import;
         }
         return BindingKind::None;
