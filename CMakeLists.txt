@@ -36,6 +36,7 @@ option(NEO_ENABLE_TESTS "Build tests (default ON)" ON)
 option(NEO_BUILD_HELLO "Build HelloWorld executable (default ON)" ON)
 option(NEO_BUILD_TEST262 "Build Test262 runner (default ON)" ON)
 option(NEO_BUILD_GC_PROBE "Build GC probe tool (P0 instrumentation, default ON)" ON)
+option(NEO_BUILD_BENCH "Build ADR-070 benchmark tool (default ON)" ON)
 option(NEO_ENABLE_COVERAGE "Enable llvm-cov source-based coverage (ADR-027)" OFF)
 option(NEO_BUILD_FUZZERS "Build libFuzzer targets (Clang only, ADR-062)" OFF)
 option(NEO_ENABLE_PERF_PROBE "Enable performance probes (PerfProbe, default OFF)" OFF)
@@ -326,6 +327,18 @@ if(NEO_BUILD_GC_PROBE)
     )
     target_link_libraries(neo_gc_probe PRIVATE neojs)
     set_target_properties(neo_gc_probe PROPERTIES OUTPUT_NAME neo_gc_probe)
+endif()
+
+# ---------------------------------------------------------------------------
+# ADR-070 基准（locals / closures / props，内部工具）
+# ---------------------------------------------------------------------------
+if(NEO_BUILD_BENCH)
+    add_executable(neo_bench tools/bench/main.cpp)
+    target_include_directories(neo_bench PRIVATE
+        ${CMAKE_SOURCE_DIR}/src/private
+    )
+    target_link_libraries(neo_bench PRIVATE neojs)
+    set_target_properties(neo_bench PROPERTIES OUTPUT_NAME neo_bench)
 endif()
 
 # ---------------------------------------------------------------------------

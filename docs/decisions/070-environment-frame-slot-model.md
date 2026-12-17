@@ -220,6 +220,23 @@ with 例外等会跳过），静态 depth 与运行期链容易错位。实施�
 改为 `std::vector` 线性去重。绝大多数作用域只有 0-2 个子节点，省去每个子
 作用域一次哈希节点分配；析构/摘除路径同步改为 `removeChild`。
 
+新增 `neo_bench`（`tools/bench`，`NEO_BUILD_BENCH`，配合
+`NEO_ENABLE_PERF_PROBE=ON`）提供三个独立基准：`locals`（函数局部变量密集）、
+`closures`（闭包捕获）、`props`（属性/数组读写对照）。每个基准编译一次后
+重复执行同一 Code，wall 只覆盖 VM 执行，并输出 `vm_run` /
+`ctx_load` / `ctx_store` / `scope_push` / `scope_pop` 的调用次数与耗时。
+Release + PERF_PROBE 基线（10 次/基准）：
+
+| workload | ms/run | ctx_load | ctx_store | scope_push | scope_pop |
+|---|---|---|---|---|---|
+| locals   | 22.8 | 0 | 10（脚本顶层 1/次） | 6/次 | 6/次 |
+| closures | 42.4 | 0 | 0 | 20005/次 | 20005/次 |
+| props    | 71.3 | 0 | 0 | 4/次 | 4/次 |
+
+结论：静态绑定已完全走槽位，`ctx_load` 在三个基准上均为 0；闭包基准的
+`scope_push/pop` 与每轮迭代的作用域数量同阶，是后续「合并/瘦身作用域」
+唯一有测量支撑的候选。
+
 - 其余项（稀有容器惰性分配、合并冗余运行期作用域、computed-goto 分派）
   依赖基准度量，暂缓：仓库尚无 ADR 要求的独立基准目标，先不动帧结构，
   避免无法证明收益的重构。

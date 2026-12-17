@@ -47,6 +47,18 @@ void perfGauge(PerfSlot* slot, uint64_t value);
 // 输出所有 slot（按 ns 降序）。NEO_PERF_OUT 非空时写文件，否则写 stderr。
 void perfDump();
 
+// 按名字读取单个 slot 的累计值（基准工具分段度量用）；未注册返回 false。
+struct PerfSnapshot {
+    uint64_t calls = 0;
+    uint64_t ns = 0;
+    uint64_t count = 0;
+    uint64_t gauge = 0;
+};
+bool perfRead(const char* name, PerfSnapshot& out);
+
+// 清零所有已注册 slot（分段度量前重置基线）。
+void perfReset();
+
 // RAII 计时：构造取纳秒时间戳，析构累加 ns 与 calls。
 class PerfScope {
 public:

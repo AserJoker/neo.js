@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace neo::infra {
@@ -98,6 +99,30 @@ PerfScope::~PerfScope() {
     const uint64_t elapsed = monotonicNowNs() - startNs_;
     slot_->ns.fetch_add(elapsed, std::memory_order_relaxed);
     slot_->calls.fetch_add(1, std::memory_order_relaxed);
+}
+
+bool perfRead(const char* name, PerfSnapshot& out) {
+    if (name == nullptr) return false;
+    std::lock_guard<std::mutex> lock(registryMutex());
+    for (const PerfSlot* slot : registry()) {
+        if (std::string_view(slot->name) != name) continue;
+        out.calls = slot->calls.load(std::memory_order_relaxed);
+        out.ns = slot->ns.load(std::memory_order_relaxed);
+        out.count = slot->count.load(std::memory_order_relaxed);
+        out.gauge = slot->gauge.load(std::memory_order_relaxed);
+        return true;
+    }
+    return false;
+}
+
+void perfReset() {
+    std::lock_guard<std::mutex> lock(registryMutex());
+    for (PerfSlot* slot : registry()) {
+        slot->calls.store(0, std::memory_order_relaxed);
+        slot->ns.store(0, std::memory_order_relaxed);
+        slot->count.store(0, std::memory_order_relaxed);
+        slot->gauge.store(0, std::memory_order_relaxed);
+    }
 }
 
 void perfDump() {
