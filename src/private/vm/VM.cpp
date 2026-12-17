@@ -642,8 +642,23 @@ void VM::restoreFrame(const TryFrame& frame) {
         labelStack_.resize(frame.labelDepth);
     }
     while (ctx_->current() != nullptr && ctx_->current() != frame.scope) {
-        ctx_->popScope();
+        popScopeTracked();
     }
+}
+
+void VM::popScopeTracked() {
+    if (Scope* scope = ctx_->current()) {
+        const uint32_t id = scope->lexicalId();
+        if (id != 0) {
+            lexScopes_.erase(id);
+            // 逐迭代子作用域出栈：映射回到仍在外层的循环作用域（同一 id）。
+            Scope* parent = scope->parent();
+            if (parent != nullptr && parent->lexicalId() == id) {
+                lexScopes_[id] = LexScope{parent, parent->lexicalBase()};
+            }
+        }
+    }
+    ctx_->popScope();
 }
 
 Value* VM::trackRes(TryFrame& frame, Value* res) {
@@ -982,9 +997,9 @@ Value* VM::run(uint32_t entryPc) {
     // 异常路径可能遗留未弹出的块级作用域：先回到脚本作用域再弹出。
     if (scriptScope != nullptr) {
         while (ctx_->current() != nullptr && ctx_->current() != scriptScope) {
-            ctx_->popScope();
+            popScopeTracked();
         }
-        if (ctx_->current() == scriptScope) ctx_->popScope();
+        if (ctx_->current() == scriptScope) popScopeTracked();
     }
     return result;
 }
@@ -3276,7 +3291,7 @@ Value* VM::handleLabelInterrupt(Value* interrupt) {
 
     const LabelFrame target = labelStack_[targetIndex];
     while (ctx_->current() != nullptr && ctx_->current() != target.scope) {
-        ctx_->popScope();
+        popScopeTracked();
     }
 #ifndef NDEBUG
     if (stack_.size() > target.stackDepth) {
@@ -3336,19 +3351,7 @@ Value* VM::opMarkParamInit() {
 }
 
 Value* VM::opPopScope() {
-    // 块级词法作用域出栈：同步摘除 NodeId → Scope 映射，避免悬挂指针。
-    if (Scope* scope = ctx_->current()) {
-        const uint32_t id = scope->lexicalId();
-        if (id != 0) {
-            lexScopes_.erase(id);
-            // 逐迭代子作用域出栈：映射回到仍在外层的循环作用域（同一 id）。
-            Scope* parent = scope->parent();
-            if (parent != nullptr && parent->lexicalId() == id) {
-                lexScopes_[id] = LexScope{parent, parent->lexicalBase()};
-            }
-        }
-    }
-    ctx_->popScope();
+    popScopeTracked();
     return nullptr;
 }
 
@@ -3466,12 +3469,7 @@ Value* VM::opCommitIterationEnv() {
         // 上一轮种子已被替换：从父作用域摘除，避免每轮累积一个 Value。
         if (old != nullptr && old != target->value) parent->remove(old);
     }
-    ctx_->popScope();
-    // 迭代子作用域已弹出：词法映射恢复到外层循环作用域（同一 id）。
-    if (parent->lexicalId() != 0) {
-        lexScopes_[parent->lexicalId()] =
-            LexScope{parent, parent->lexicalBase()};
-    }
+    popScopeTracked();
     return nullptr;
 }
 

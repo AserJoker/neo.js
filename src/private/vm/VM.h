@@ -160,6 +160,9 @@ private:
     neo::core::Value* handleTryBodyEnd();
     neo::core::Value* handleCatchEnd();
     neo::core::Value* handleFinallyEnd();
+    // 弹出一个作用域并同步维护 lexScopes_（出块摘除；逐迭代子作用域
+    // 出栈时把映射恢复到同 id 的父循环作用域）。
+    void popScopeTracked();
 
     // yield* 单步：把 sent（正常值/Throw/Return）转发给被委托迭代器。
     // 返回 nullptr 表示委托完成（结果已压栈）；否则返回 Yield Interrupt 或错误。
