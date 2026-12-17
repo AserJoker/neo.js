@@ -807,7 +807,27 @@ void Compiler::compileForStatement(
         sema_.annotations.get<sema::ForIterationEnv>(node.id());
     const bool perIteration =
         hasLexical && (iterationInfo == nullptr || iterationInfo->needed);
-    if (hasLexical) code_->pushScope();
+    // 循环作用域槽位化（ADR-070 Phase 2 for-let）：有静态布局时用 NodeId
+    // 标记运行期作用域；逐迭代子作用域在 VM 侧复制同一布局的槽位。
+    const sema::BlockLayout* blockLayout = nullptr;
+    if (hasLexical && slotOps_) {
+        blockLayout = sema_.annotations.get<sema::BlockLayout>(node.id());
+    }
+    if (hasLexical) {
+        if (blockLayout != nullptr) {
+            code_->pushLexScope(node.id(), blockLayout->slotCount);
+        } else {
+            code_->pushScope();
+        }
+    }
+    const sema::BlockLayout* savedBlockLayout = blockLayout_;
+    const frontend::NodeId savedBlockScopeId = blockScopeId_;
+    if (hasLexical) {
+        // 无论是否有静态布局都要切换编译期块状态：无布局时置空，避免循环
+        // 内声明误用外层块的布局槽位。
+        blockLayout_ = blockLayout;
+        blockScopeId_ = blockLayout != nullptr ? node.id() : 0;
+    }
 
     if (node.init) {
         if (node.init->kind() != NodeKind::VariableDeclaration) {
@@ -833,7 +853,10 @@ void Compiler::compileForStatement(
                 collectPatternNames(*decl.id, names);
                 for (const std::string& name : names) {
                     code_->pushUninitialized();
-                    code_->define(name, mutableBinding, false);
+                    if (!emitBlockDefineFromStack(name, mutableBinding, false,
+                                                  false)) {
+                        code_->define(name, mutableBinding, false);
+                    }
                 }
             }
             for (const NodePtr& declarator : lexicalInit->declarations) {
@@ -925,6 +948,8 @@ void Compiler::compileForStatement(
             emitLoopEnd(loopSlot);
             emitMergeCompletion(outerSlot);
         }
+        blockLayout_ = savedBlockLayout;
+        blockScopeId_ = savedBlockScopeId;
         return;
     }
 }

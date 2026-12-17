@@ -1964,7 +1964,9 @@ Value* VM::updateSlot(uint32_t scopeKind, uint32_t slot,
 void VM::rebuildLexScopes() {
     lexScopes_.clear();
     for (Scope* s = ctx_->current(); s != nullptr; s = s->parent()) {
-        if (s->lexicalId() != 0) {
+        // 逐迭代环境可能与循环作用域共享同一 id：由内向外遍历，最近者优先。
+        if (s->lexicalId() != 0 &&
+            lexScopes_.find(s->lexicalId()) == lexScopes_.end()) {
             lexScopes_[s->lexicalId()] = LexScope{s, s->lexicalBase()};
         }
         if (s == entryScope_) break;
@@ -3336,7 +3338,15 @@ Value* VM::opMarkParamInit() {
 Value* VM::opPopScope() {
     // 块级词法作用域出栈：同步摘除 NodeId → Scope 映射，避免悬挂指针。
     if (Scope* scope = ctx_->current()) {
-        if (scope->lexicalId() != 0) lexScopes_.erase(scope->lexicalId());
+        const uint32_t id = scope->lexicalId();
+        if (id != 0) {
+            lexScopes_.erase(id);
+            // 逐迭代子作用域出栈：映射回到仍在外层的循环作用域（同一 id）。
+            Scope* parent = scope->parent();
+            if (parent != nullptr && parent->lexicalId() == id) {
+                lexScopes_[id] = LexScope{parent, parent->lexicalBase()};
+            }
+        }
     }
     ctx_->popScope();
     return nullptr;
@@ -3378,6 +3388,13 @@ Value* VM::opIterationEnv() {
     Scope* parent = ctx_->current();
     Scope* child = ctx_->pushNewScope(parent);
     if (child == nullptr) return ctx_->oomValue();
+    // 逐迭代子作用域与循环作用域共享同一词法 id 与槽位布局，使函数体内
+    // 对循环绑定的槽位引用定位到本次迭代的副本（ADR-070 Phase 2 for-let）。
+    const uint32_t lexId = parent->lexicalId();
+    if (lexId != 0) {
+        child->markLexicalScope(lexId, parent->lexicalBase());
+        child->advanceSlotCount(parent->slotCount());
+    }
     for (const std::string* name : names) {
         const Scope::Binding* binding = parent->lookupBinding(*name);
         if (binding == nullptr) continue;
@@ -3385,8 +3402,15 @@ Value* VM::opIterationEnv() {
         // 只改写新 Value，不会回写已捕获的旧 Value。
         Value* copy = ctx_->cloneValue(binding->value);
         if (copy == ctx_->oomValue()) return copy;
+        uint32_t slot = 0;
+        if (lexId != 0 && parent->findSlot(*name, slot)) {
+            child->defineAtSlot(slot, *name, copy, binding->mutableBinding,
+                                binding->initialized);
+            continue;
+        }
         child->define(*name, copy, binding->mutableBinding, binding->initialized);
     }
+    if (lexId != 0) lexScopes_[lexId] = LexScope{child, child->lexicalBase()};
     return nullptr;
 }
 
@@ -3443,6 +3467,11 @@ Value* VM::opCommitIterationEnv() {
         if (old != nullptr && old != target->value) parent->remove(old);
     }
     ctx_->popScope();
+    // 迭代子作用域已弹出：词法映射恢复到外层循环作用域（同一 id）。
+    if (parent->lexicalId() != 0) {
+        lexScopes_[parent->lexicalId()] =
+            LexScope{parent, parent->lexicalBase()};
+    }
     return nullptr;
 }
 

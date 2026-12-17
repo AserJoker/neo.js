@@ -255,7 +255,8 @@ public:
             ShadowScope* scope = entry.second;
             if (scope == nullptr || scope->owner == 0 ||
                 (scope->kind != ShadowScopeKind::Block &&
-                 scope->kind != ShadowScopeKind::Catch)) {
+                 scope->kind != ShadowScopeKind::Catch &&
+                 scope->kind != ShadowScopeKind::For)) {
                 continue;
             }
             auto& layout = annotations_.emplace<BlockLayout>(scope->owner);
@@ -493,7 +494,8 @@ private:
                 annotation.slotScope = 2;
                 annotation.slot = binding.slot;
             } else if ((found->kind == ShadowScopeKind::Block ||
-                        found->kind == ShadowScopeKind::Catch) &&
+                        found->kind == ShadowScopeKind::Catch ||
+                        found->kind == ShadowScopeKind::For) &&
                        found->owner != 0) {
                 // 块级词法作用域（ADR-070 Phase 2）：以作用域 NodeId 定位。
                 // catch 参数与 catch 块的词法声明共享该作用域（重叠名是

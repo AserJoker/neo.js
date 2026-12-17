@@ -178,8 +178,11 @@ with 例外等会跳过），静态 depth 与运行期链容易错位。实施�
 - 回退边界：无 `BlockLayout` 的块仍用 `pushScope` + 名字路径。switch 的
   CaseBlock 已按同一机制接线（其 Sema 作用域本就是 Block 且带 owner）；
   catch 也把参数与块合并为同一 Catch 作用域接线（重叠名是早期错误，单
-  运行期作用域与规范等价），块体直接提升进该作用域、不再额外 push；
-  for 暂未接线（逐迭代环境与循环作用域复用需另行处理，自动回退名字查找）。
+  运行期作用域与规范等价），块体直接提升进该作用域、不再额外 push。
+  `for (let/const ...)` 同样接线：循环作用域按 NodeId 标记；逐迭代子作用域
+  复制同一 id 与槽位布局，`iteration_env` 按父作用域的槽位下标复制绑定，
+  出栈时把词法映射恢复到父循环作用域，恢复执行时由内向外重建（最近者
+  优先）。for-in/of 仍走名字回退（其逐迭代作用域尚未标记）。
 - 验收：ctest 3010/3010；定向 test262（block-scope 145、switch 111、try 201、
   const 136、let 145、for 385、for-of 751、for-in 119、variable 178、with 181、
   function/assignment/arrow 等）全绿；class 套件 1 项失败为既有问题（旧

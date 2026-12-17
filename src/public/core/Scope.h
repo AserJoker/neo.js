@@ -414,6 +414,14 @@ public:
         return slot < slots_.size() && slots_[slot].value != nullptr;
     }
 
+    // 查本作用域直接绑定的槽位下标（供逐迭代环境按相同下标复制绑定）。
+    bool findSlot(std::string_view name, uint32_t& slot) const {
+        auto it = namedValues_.find(name);
+        if (it == namedValues_.end()) return false;
+        slot = it->second;
+        return true;
+    }
+
     // 本作用域的直接绑定条目（不解析 parent，不触发 TDZ）。
     Binding* lookupBinding(std::string_view name) {
         auto it = namedValues_.find(name);
