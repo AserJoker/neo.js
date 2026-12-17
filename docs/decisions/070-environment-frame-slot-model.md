@@ -182,7 +182,9 @@ with 例外等会跳过），静态 depth 与运行期链容易错位。实施�
   `for (let/const ...)` 同样接线：循环作用域按 NodeId 标记；逐迭代子作用域
   复制同一 id 与槽位布局，`iteration_env` 按父作用域的槽位下标复制绑定，
   出栈时把词法映射恢复到父循环作用域，恢复执行时由内向外重建（最近者
-  优先）。for-in/of 仍走名字回退（其逐迭代作用域尚未标记）。
+  优先）。for-in/of 同样接线：RHS 的 TDZ 作用域与每轮迭代作用域都用循环
+  For 作用域的 NodeId 标记，绑定按 `BlockLayout` 静态槽位定义；每轮迭代
+  新建作用域（与规范 ForIn/OfBodyEvaluation 一致），不再走名字回退。
 - 验收：ctest 3010/3010；定向 test262（block-scope 145、switch 111、try 201、
   const 136、let 145、for 385、for-of 751、for-in 119、variable 178、with 181、
   function/assignment/arrow 等）全绿；class 套件 1 项失败为既有问题（旧

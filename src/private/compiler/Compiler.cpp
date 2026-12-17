@@ -993,12 +993,13 @@ void Compiler::compileForTarget(const frontend::NodePtr& left,
         if (pattern.kind() == NodeKind::Identifier) {
             const std::string& name =
                 static_cast<const frontend::Identifier&>(pattern).name;
+            const bool mutableBinding =
+                declaration.variableKind == frontend::VariableKind::Let;
             if (declaration.variableKind == frontend::VariableKind::Var) {
                 code_->store(name);
-            } else {
-                code_->define(
-                    name,
-                    declaration.variableKind == frontend::VariableKind::Let);
+            } else if (!emitBlockDefineFromStack(name, mutableBinding, true,
+                                                 false)) {
+                code_->define(name, mutableBinding);
             }
             return;
         }
@@ -1012,7 +1013,10 @@ void Compiler::compileForTarget(const frontend::NodePtr& left,
                 collectPatternNames(pattern, names);
                 for (const std::string& name : names) {
                     code_->pushUninitialized();
-                    code_->define(name, mutableBinding, false);
+                    if (!emitBlockDefineFromStack(name, mutableBinding, false,
+                                                  false)) {
+                        code_->define(name, mutableBinding, false);
+                    }
                 }
                 // 解构临时槽位放在独立子作用域，避免下一轮重复 define。
                 code_->pushScope();
@@ -1100,6 +1104,12 @@ void Compiler::compileForInStatement(
     }
     bool lexical = declaration != nullptr &&
                    declaration->variableKind != frontend::VariableKind::Var;
+    // 逐迭代作用域槽位化（ADR-070 Phase 2）：RHS 的 TDZ 环境与每轮迭代
+    // 作用域都用同一 NodeId 标记，绑定按静态槽位定义。
+    const sema::BlockLayout* blockLayout = nullptr;
+    if (lexical && slotOps_) {
+        blockLayout = sema_.annotations.get<sema::BlockLayout>(node.id());
+    }
 
     std::vector<std::string> effective = labels;
     if (effective.empty()) effective.push_back("");
@@ -1130,8 +1140,16 @@ void Compiler::compileForInStatement(
 
     // ForIn/OfHeadEvaluation：BoundNames 先建 TDZ 环境，RHS 在其中求值
     // （ES2024 §14.7.5.12 步骤 2）。
+    const sema::BlockLayout* savedBlockLayout = blockLayout_;
+    const frontend::NodeId savedBlockScopeId = blockScopeId_;
     if (lexical) {
-        code_->pushScope();
+        if (blockLayout != nullptr) {
+            code_->pushLexScope(node.id(), blockLayout->slotCount);
+        } else {
+            code_->pushScope();
+        }
+        blockLayout_ = blockLayout;
+        blockScopeId_ = blockLayout != nullptr ? node.id() : 0;
         const bool mutableBinding =
             declaration->variableKind == frontend::VariableKind::Let;
         for (const frontend::NodePtr& declarator : declaration->declarations) {
@@ -1142,7 +1160,10 @@ void Compiler::compileForInStatement(
             if (entry.id) collectPatternNames(*entry.id, names);
             for (const std::string& name : names) {
                 code_->pushUninitialized();
-                code_->define(name, mutableBinding, false);
+                if (!emitBlockDefineFromStack(name, mutableBinding, false,
+                                              false)) {
+                    code_->define(name, mutableBinding, false);
+                }
             }
         }
     }
@@ -1164,7 +1185,11 @@ void Compiler::compileForInStatement(
         }
     }
     compileExpression(*node.right);
-    if (lexical) code_->popScope();
+    if (lexical) {
+        blockLayout_ = savedBlockLayout;
+        blockScopeId_ = savedBlockScopeId;
+        code_->popScope();
+    }
     code_->forInKeys();
     code_->store(kForKeys);
     code_->push(0.0);
@@ -1202,13 +1227,25 @@ void Compiler::compileForInStatement(
     code_->isEnumerableOwn();
     uint32_t toSkip = code_->jfalse();
 
-    if (lexical) code_->pushScope();
+    if (lexical) {
+        if (blockLayout != nullptr) {
+            code_->pushLexScope(node.id(), blockLayout->slotCount);
+        } else {
+            code_->pushScope();
+        }
+        blockLayout_ = blockLayout;
+        blockScopeId_ = blockLayout != nullptr ? node.id() : 0;
+    }
     code_->load(kForValue);
     compileForTarget(node.left, kForValue);
     if (evalCompletion_) emitClearCompletion();
     if (node.body) compileStatement(*node.body);
     if (evalCompletion_) emitUpdateLoopValue(loopSlot);
-    if (lexical) code_->popScope();
+    if (lexical) {
+        blockLayout_ = savedBlockLayout;
+        blockScopeId_ = savedBlockScopeId;
+        code_->popScope();
+    }
 
     uint32_t skipPc = code_->here();
     code_->patchU32(toSkip + 2, skipPc);
@@ -1251,6 +1288,10 @@ void Compiler::compileForOfStatement(
     }
     bool lexical = declaration != nullptr &&
                    declaration->variableKind != frontend::VariableKind::Var;
+    const sema::BlockLayout* blockLayout = nullptr;
+    if (lexical && slotOps_) {
+        blockLayout = sema_.annotations.get<sema::BlockLayout>(node.id());
+    }
 
     std::vector<std::string> effective = labels;
     if (effective.empty()) effective.push_back("");
@@ -1285,8 +1326,16 @@ void Compiler::compileForOfStatement(
 
     // ForIn/OfHeadEvaluation：BoundNames 先建 TDZ 环境，RHS 在其中求值
     // （ES2024 §14.7.5.12 步骤 2）。
+    const sema::BlockLayout* savedBlockLayout = blockLayout_;
+    const frontend::NodeId savedBlockScopeId = blockScopeId_;
     if (lexical) {
-        code_->pushScope();
+        if (blockLayout != nullptr) {
+            code_->pushLexScope(node.id(), blockLayout->slotCount);
+        } else {
+            code_->pushScope();
+        }
+        blockLayout_ = blockLayout;
+        blockScopeId_ = blockLayout != nullptr ? node.id() : 0;
         const bool mutableBinding =
             declaration->variableKind == frontend::VariableKind::Let;
         for (const frontend::NodePtr& declarator : declaration->declarations) {
@@ -1297,12 +1346,19 @@ void Compiler::compileForOfStatement(
             if (entry.id) collectPatternNames(*entry.id, names);
             for (const std::string& name : names) {
                 code_->pushUninitialized();
-                code_->define(name, mutableBinding, false);
+                if (!emitBlockDefineFromStack(name, mutableBinding, false,
+                                              false)) {
+                    code_->define(name, mutableBinding, false);
+                }
             }
         }
     }
     compileExpression(*node.right);
-    if (lexical) code_->popScope();
+    if (lexical) {
+        blockLayout_ = savedBlockLayout;
+        blockScopeId_ = savedBlockScopeId;
+        code_->popScope();
+    }
     if (node.await) {
         if (functionDepth_ == 0) code_->hasTopLevelAwait = true;
         code_->getAsyncIterator();
@@ -1359,7 +1415,15 @@ void Compiler::compileForOfStatement(
     code_->pushBoolean(false);
     code_->store(kForSkipClose);
 
-    if (lexical) code_->pushScope();
+    if (lexical) {
+        if (blockLayout != nullptr) {
+            code_->pushLexScope(node.id(), blockLayout->slotCount);
+        } else {
+            code_->pushScope();
+        }
+        blockLayout_ = blockLayout;
+        blockScopeId_ = blockLayout != nullptr ? node.id() : 0;
+    }
     code_->load(kForValue);
     compileForTarget(node.left, kForValue);
     if (evalCompletion_) emitClearCompletion();
@@ -1368,7 +1432,11 @@ void Compiler::compileForOfStatement(
     if (node.body) compileStatement(*node.body);
     --tailUnsafeDepth_;
     if (evalCompletion_) emitUpdateLoopValue(loopSlot);
-    if (lexical) code_->popScope();
+    if (lexical) {
+        blockLayout_ = savedBlockLayout;
+        blockScopeId_ = savedBlockScopeId;
+        code_->popScope();
+    }
     code_->jmp(loop);
 
     uint32_t exitPc = code_->here();
