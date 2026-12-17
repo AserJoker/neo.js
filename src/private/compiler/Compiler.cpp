@@ -1819,13 +1819,30 @@ void Compiler::compileTryStatement(const frontend::TryStatement& node) {
 
 void Compiler::compileCatchClause(const frontend::CatchClause& node) {
     // 异常 child 由 VM 压在栈顶；catch 建立自己的作用域并绑定参数。
-    code_->pushScope();
+    // Sema 把 catch 参数与 catch 块合并为同一作用域（重叠名是早期错误），
+    // 有静态布局时用 NodeId 标记运行期作用域并走槽位（ADR-070 Phase 2）。
+    const sema::BlockLayout* blockLayout = nullptr;
+    if (slotOps_) {
+        blockLayout = sema_.annotations.get<sema::BlockLayout>(node.id());
+    }
+    if (blockLayout != nullptr) {
+        code_->pushLexScope(node.id(), blockLayout->slotCount);
+    } else {
+        code_->pushScope();
+    }
+    const sema::BlockLayout* savedBlockLayout = blockLayout_;
+    const frontend::NodeId savedBlockScopeId = blockScopeId_;
+    blockLayout_ = blockLayout;
+    blockScopeId_ = blockLayout != nullptr ? node.id() : 0;
     if (node.param) {
         if (node.param->kind() == NodeKind::Identifier) {
             // Annex B.3.4：简单 catch 参数允许 eval 的 var 同名声明。
             code_->markCatchScope();
-            code_->define(
-                static_cast<const frontend::Identifier&>(*node.param).name);
+            const std::string& name =
+                static_cast<const frontend::Identifier&>(*node.param).name;
+            if (!emitBlockDefineFromStack(name, true, true, false)) {
+                code_->define(name);
+            }
         } else if (node.param->kind() == NodeKind::ArrayPattern ||
                    node.param->kind() == NodeKind::ObjectPattern) {
             // 先为模式中的名字建槽，再用解构写入（与参数模式同策略）。
@@ -1833,7 +1850,9 @@ void Compiler::compileCatchClause(const frontend::CatchClause& node) {
             collectPatternNames(*node.param, names);
             for (const std::string& name : names) {
                 code_->pushUndefined();
-                code_->define(name);
+                if (!emitBlockDefineFromStack(name, true, true, false)) {
+                    code_->define(name);
+                }
             }
             compileBindingPattern(*node.param, false, 0);
         } else {
@@ -1846,12 +1865,25 @@ void Compiler::compileCatchClause(const frontend::CatchClause& node) {
 
     if (node.body) {
         if (node.body->kind() == NodeKind::BlockStatement) {
-            compileBlockStatement(
-                static_cast<const frontend::BlockStatement&>(*node.body));
+            if (blockLayout != nullptr) {
+                // 块作用域已由 catch 建立：直接把块体提升/编译进同一作用域，
+                // 不再额外 push 一层（Sema 的 reuseBlocks_ 语义）。
+                const auto& block =
+                    static_cast<const frontend::BlockStatement&>(*node.body);
+                hoistScope(block.body, false, true);
+                for (const frontend::NodePtr& statement : block.body) {
+                    if (statement) compileStatement(*statement);
+                }
+            } else {
+                compileBlockStatement(
+                    static_cast<const frontend::BlockStatement&>(*node.body));
+            }
         } else {
             compileStatement(*node.body);
         }
     }
+    blockLayout_ = savedBlockLayout;
+    blockScopeId_ = savedBlockScopeId;
     code_->popScope();
 }
 

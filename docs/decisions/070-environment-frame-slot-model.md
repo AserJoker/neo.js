@@ -177,7 +177,9 @@ with 例外等会跳过），静态 depth 与运行期链容易错位。实施�
   并用布局定义/读写槽位；函数体编译期间清空块布局，避免嵌套块误用。
 - 回退边界：无 `BlockLayout` 的块仍用 `pushScope` + 名字路径。switch 的
   CaseBlock 已按同一机制接线（其 Sema 作用域本就是 Block 且带 owner）；
-  for/catch 暂未接线（其引用标注存在但运行期无映射，自动回退名字查找）。
+  catch 也把参数与块合并为同一 Catch 作用域接线（重叠名是早期错误，单
+  运行期作用域与规范等价），块体直接提升进该作用域、不再额外 push；
+  for 暂未接线（逐迭代环境与循环作用域复用需另行处理，自动回退名字查找）。
 - 验收：ctest 3010/3010；定向 test262（block-scope 145、switch 111、try 201、
   const 136、let 145、for 385、for-of 751、for-in 119、variable 178、with 181、
   function/assignment/arrow 等）全绿；class 套件 1 项失败为既有问题（旧

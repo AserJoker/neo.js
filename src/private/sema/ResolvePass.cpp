@@ -253,8 +253,9 @@ public:
         // 块级布局：Block 作用域（含 switch CaseBlock）的槽位表。
         for (const auto& entry : graph_.scopes) {
             ShadowScope* scope = entry.second;
-            if (scope == nullptr || scope->kind != ShadowScopeKind::Block ||
-                scope->owner == 0) {
+            if (scope == nullptr || scope->owner == 0 ||
+                (scope->kind != ShadowScopeKind::Block &&
+                 scope->kind != ShadowScopeKind::Catch)) {
                 continue;
             }
             auto& layout = annotations_.emplace<BlockLayout>(scope->owner);
@@ -491,9 +492,12 @@ private:
             } else if (found->kind == ShadowScopeKind::FunctionBody) {
                 annotation.slotScope = 2;
                 annotation.slot = binding.slot;
-            } else if (found->kind == ShadowScopeKind::Block &&
+            } else if ((found->kind == ShadowScopeKind::Block ||
+                        found->kind == ShadowScopeKind::Catch) &&
                        found->owner != 0) {
                 // 块级词法作用域（ADR-070 Phase 2）：以作用域 NodeId 定位。
+                // catch 参数与 catch 块的词法声明共享该作用域（重叠名是
+                // 早期错误，故运行期单作用域与规范等价）。
                 annotation.slotScope = 3;
                 annotation.slot = binding.slot;
                 annotation.slotScopeId = found->owner;
