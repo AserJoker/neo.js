@@ -5668,7 +5668,20 @@ void Compiler::compileFunctionBody(const frontend::NodeList& params,
         }
     }
 
-    code_->pushVarScope();
+    // 简单形参列表（全部是标识符）时规范只建一个函数环境记录（§10.2.1.2），
+    // 参数作用域可直接复用为函数体作用域，省去每调用一次的作用域分配。
+    bool simpleParams = true;
+    for (const frontend::NodePtr& param : params) {
+        if (param && param->kind() != NodeKind::Identifier) {
+            simpleParams = false;
+            break;
+        }
+    }
+    if (simpleParams) {
+        code_->mergeBodyScope();
+    } else {
+        code_->pushVarScope();
+    }
     if (slotOps_ && layout_->bodySlotCount > 0) {
         code_->reserveSlots(2, layout_->bodySlotCount);
     }

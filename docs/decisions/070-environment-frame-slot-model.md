@@ -1,6 +1,7 @@
 # ADR-070: 环境记录 + 静态槽位的分层执行模型
 
-- 状态: 提议 (2026-12-16)，待评审后分阶段实施
+- 状态: 已接受 (2026-12-16)；Phase 1-3 已完成，Phase 4 部分完成
+  （剩余项需独立设计与更大范围回归，见 Phase 4 实施记录）
 - 决策者: aserjoker（项目负责人） + CodeAgent
 - 关联: ADR-012（Scope 树）、ADR-013（闭包作用域）、ADR-014（TDZ）、
   ADR-019（赋值语义）、ADR-025（两遍 walk）、ADR-044（从作用域树可达）、
@@ -251,8 +252,24 @@ Release + PERF_PROBE 基线（10 次/基准）：
 
 - 验收：ctest 3010/3010；`language/statements/with` 181/181；
   `language/module-code` 582 pass / 0 fail（17 skip）。
-- 其余项（合并冗余运行期作用域、computed-goto 分派）仍需独立设计，
-  暂缓。
+
+再实施「合并冗余运行期作用域」：简单形参列表（全部是 Identifier）时，
+规范只建一个 Function Environment Record（§10.2.1.2），因此参数作用域
+直接复用为函数体作用域。新增 `merge_body_scope` 指令：不新建 Scope，
+只在当前作用域上清 `param-init`、标 `var-scope`（并标 `merged-body` 供
+直接 eval 判定词法冲突），再把 `slotScopes_[1]` 指向它。参数区与函数体区
+在同一 Scope 的 `slots_` 中前后相邻，`reserve_slots` 的基线机制不变。
+
+- 直接 eval 兼容：`arguments` 绑定标记为 var 绑定（可被 eval var 复用）；
+  合并作用域上的词法声明（let/const/class）与 eval var 同名仍报 SyntaxError。
+- 非简单形参（默认值/解构/rest）保持两个作用域，行为不变。
+- 同口径复测：`scope_push/pop` closures 20005 → 15005/次、locals 6 → 4/次、
+  props 4 → 3/次（每调用少建一个作用域）；wall 受噪声影响基本持平。
+- 验收：ctest 3010/3010；test262 function 451/451、expressions/function
+  264/264、eval-code 346 pass / 0 fail、generators 266/266、
+  async-generator 622 pass / 0 fail、class 4405 pass / 0 fail、
+  for 385/385、for-of 736 pass / 0 fail。
+- 其余项（computed-goto 分派）仍需独立设计与度量，暂缓。
 
 ## 度量与验收
 

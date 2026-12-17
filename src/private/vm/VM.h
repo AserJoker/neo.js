@@ -343,6 +343,7 @@ private:
     neo::core::Value* opContinueValue();
     neo::core::Value* opPushScope();
     neo::core::Value* opPushVarScope();
+    neo::core::Value* opMergeBodyScope();
     neo::core::Value* opPopScope();
     neo::core::Value* opPushWithScope();
     neo::core::Value* opIterationEnv();

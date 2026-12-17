@@ -715,6 +715,8 @@ struct Code {
     // 把当前作用域标注为严格模式（严格 eval 的 eval 词法作用域）。
     uint32_t setScopeStrict() { return emitOp(OpCode::SetScopeStrict); }
     uint32_t pushVarScope() { return emitOp(OpCode::PushVarScope); }
+    // 函数体作用域合并：复用当前（参数）作用域作为函数体作用域。
+    uint32_t mergeBodyScope() { return emitOp(OpCode::MergeBodyScope); }
     uint32_t popScope() { return emitOp(OpCode::PopScope); }
     uint32_t pushWithScope() { return emitOp(OpCode::PushWithScope); }
 

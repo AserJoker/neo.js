@@ -514,11 +514,16 @@ enum class OpCode : uint16_t {
     StoreClosureSlot,
     // u32 slot, u32 nameIndex, u32 flags：[] → [result]。
     UpdateClosureSlot,
+
+    // —— 函数体作用域合并（ADR-070 Phase 4）——
+    // 简单形参列表下函数只有一个环境记录（规范 Function Environment
+    // Record）：不新建函数体作用域，直接复用参数作用域。
+    MergeBodyScope,
 };
 
 // 指令总数（分派表大小）。
 inline constexpr size_t kOpCodeCount =
-    static_cast<size_t>(OpCode::UpdateClosureSlot) + 1;
+    static_cast<size_t>(OpCode::MergeBodyScope) + 1;
 
 // Define 的 flags 位。未置位即 false：
 //   mutable    —— 绑定可被 store 改写（const 为 false）

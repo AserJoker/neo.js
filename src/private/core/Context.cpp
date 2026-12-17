@@ -4489,6 +4489,13 @@ Value* Context::declareVar(std::string_view name) {
                               "' has already been declared";
             return detail::errorOf(this, ErrorKind::SyntaxError, msg);
         }
+        // 参数/函数体作用域合并时，词法声明与变量环境在同一记录：同名 var
+        // 是早期错误（§19.2.1.3：HasLexicalDeclaration 为真）。
+        if (target->hasFlag("merged-body")) {
+            std::string msg = "Identifier '" + std::string(name) +
+                              "' has already been declared";
+            return detail::errorOf(this, ErrorKind::SyntaxError, msg);
+        }
         // 函数变量环境：已有绑定（arguments/形参/函数名）直接复用，
         // 不新建槽（§19.2.1.3 step 18.b）。
         return nullptr;

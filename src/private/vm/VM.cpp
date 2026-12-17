@@ -263,6 +263,7 @@ const char* opCodeName(OpCode op) {
         case OpCode::SetFunctionSloppy: return "set_function_sloppy";
         case OpCode::PushScope:     return "push_scope";
         case OpCode::PushVarScope:  return "push_var_scope";
+        case OpCode::MergeBodyScope: return "merge_body_scope";
         case OpCode::PopScope:      return "pop_scope";
         case OpCode::PushWithScope: return "push_with_scope";
         case OpCode::IterationEnv:  return "iteration_env";
@@ -606,6 +607,7 @@ const VM::Handler* VM::handlers() {
         &VM::opLoadClosureSlot,
         &VM::opStoreClosureSlot,
         &VM::opUpdateClosureSlot,
+        &VM::opMergeBodyScope,
     };
     return table;
 }
@@ -3341,6 +3343,20 @@ Value* VM::opPushVarScope() {
     if (scope == nullptr) return ctx_->oomValue();
     scope->setFlag("var-scope");
     // 函数体作用域（ADR-070）：槽位指令按 (scopeKind=2) 寻址此作用域。
+    slotScopes_[1] = scope;
+    return nullptr;
+}
+
+Value* VM::opMergeBodyScope() {
+    // 简单形参列表：函数只有一个 Environment Record（§10.2.1.2），
+    // 参数与函数体共享当前作用域（ADR-070 Phase 4）。
+    Scope* scope = ctx_->current();
+    if (scope == nullptr) return badBytecode("merge_body_scope: no scope");
+    scope->clearFlag("param-init");
+    scope->setFlag("var-scope");
+    // 标记合并形态：变量环境里可能同时存在词法声明（let/const/class），
+    // 供直接 eval 的 var 声明做同名早期错误判定。
+    scope->setFlag("merged-body");
     slotScopes_[1] = scope;
     return nullptr;
 }

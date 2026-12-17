@@ -64,6 +64,10 @@ Value* bindArgumentsObject(IContext* ctx, Scope* execScope, Value* fn,
     // P4：createTracked 不再登记匿名值；arguments 对象由执行作用域锚定。
     execScope->add(args);
     execScope->bind("arguments", args);
+    // arguments 是函数变量环境绑定（不是词法声明）：直接 eval 的 var 同名可复用。
+    if (Scope::Binding* binding = execScope->lookupBinding("arguments")) {
+        binding->varBinding = true;
+    }
     return nullptr;
 }
 
