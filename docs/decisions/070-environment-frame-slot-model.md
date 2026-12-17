@@ -1,7 +1,7 @@
 # ADR-070: 环境记录 + 静态槽位的分层执行模型
 
-- 状态: 已接受 (2026-12-16)；Phase 1-3 已完成，Phase 4 部分完成
-  （剩余项需独立设计与更大范围回归，见 Phase 4 实施记录）
+- 状态: 已接受 (2026-12-16)；Phase 1-4 已完成
+  （Phase 4 的 computed-goto 分派经评估不实施，见 Phase 4 实施记录）
 - 决策者: aserjoker（项目负责人） + CodeAgent
 - 关联: ADR-012（Scope 树）、ADR-013（闭包作用域）、ADR-014（TDZ）、
   ADR-019（赋值语义）、ADR-025（两遍 walk）、ADR-044（从作用域树可达）、
@@ -269,7 +269,13 @@ Release + PERF_PROBE 基线（10 次/基准）：
   264/264、eval-code 346 pass / 0 fail、generators 266/266、
   async-generator 622 pass / 0 fail、class 4405 pass / 0 fail、
   for 385/385、for-of 736 pass / 0 fail。
-- 其余项（computed-goto 分派）仍需独立设计与度量，暂缓。
+- computed-goto 分派评估结论（不实施）：当前 `execute()` 已是扁平函数指针
+  表（`(this->*table[op])()`），处理函数体不在 `execute()` 内。改为 computed
+  goto 后每个 opcode 只能是一个 `goto *labels[op]` 跳转到的 thunk，thunk 内
+  仍是同一次成员函数调用——只是把「间接调用」换成「间接跳转 + 调用」，没有
+  消除主要成本。要获得实质收益必须把处理函数内联进 `execute()`，那是一次
+  覆盖全部指令的大规模重写，收益需先用指令级采样证明；当前无此数据，按
+  ADR 的「无测量不重构」原则不实施。
 
 ## 度量与验收
 
