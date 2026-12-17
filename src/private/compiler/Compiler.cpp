@@ -1411,7 +1411,20 @@ void Compiler::compileSwitchStatement(
     compileExpression(*node.discriminant);
 
     // CaseBlock 共享一个词法作用域：为所有 clause 的 let/const/函数建槽。
-    code_->pushScope();
+    // 与块语句一致，有静态布局时走 NodeId 定位的槽位作用域（ADR-070 Phase 2）。
+    const sema::BlockLayout* blockLayout = nullptr;
+    if (slotOps_) {
+        blockLayout = sema_.annotations.get<sema::BlockLayout>(node.id());
+    }
+    if (blockLayout != nullptr) {
+        code_->pushLexScope(node.id(), blockLayout->slotCount);
+    } else {
+        code_->pushScope();
+    }
+    const sema::BlockLayout* savedBlockLayout = blockLayout_;
+    const frontend::NodeId savedBlockScopeId = blockScopeId_;
+    blockLayout_ = blockLayout;
+    blockScopeId_ = blockLayout != nullptr ? node.id() : 0;
     code_->pushUndefined();
     code_->define(kSwitchDisc);
     for (const NodePtr& caseNode : node.cases) {
@@ -1497,6 +1510,8 @@ void Compiler::compileSwitchStatement(
         emitLoopEnd(loopSlot);
         emitMergeCompletion(outerSlot);
     }
+    blockLayout_ = savedBlockLayout;
+    blockScopeId_ = savedBlockScopeId;
     code_->popScope();
     uint32_t endPc = code_->here();
     for (uint32_t push : pushes) code_->patchU32(push + 10, breakTarget);

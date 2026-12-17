@@ -175,8 +175,9 @@ with 例外等会跳过），静态 depth 与运行期链容易错位。实施�
   链 `rebuildLexScopes()` 重建，不作为 VmState 的一部分持久化。
 - Compiler：块语句（`BlockStatement`）在有 `BlockLayout` 时发 `push_lex_scope`
   并用布局定义/读写槽位；函数体编译期间清空块布局，避免嵌套块误用。
-- 回退边界：无 `BlockLayout` 的块仍用 `pushScope` + 名字路径；switch/for/catch
-  暂未接线（其引用标注存在但运行期无映射，自动回退名字查找），留待后续。
+- 回退边界：无 `BlockLayout` 的块仍用 `pushScope` + 名字路径。switch 的
+  CaseBlock 已按同一机制接线（其 Sema 作用域本就是 Block 且带 owner）；
+  for/catch 暂未接线（其引用标注存在但运行期无映射，自动回退名字查找）。
 - 验收：ctest 3010/3010；定向 test262（block-scope 145、switch 111、try 201、
   const 136、let 145、for 385、for-of 751、for-in 119、variable 178、with 181、
   function/assignment/arrow 等）全绿；class 套件 1 项失败为既有问题（旧
